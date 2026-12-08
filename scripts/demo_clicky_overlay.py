@@ -1,12 +1,12 @@
-"""Visual showcase for Aster's Jarvis Cyan / Electric Blue Overlay Engine.
+"""Visual showcase for Aster's OpenCharm Notch Drop-Down & Coal/True-Black Overlay Engine.
 
 Demonstrates:
-1. Top Dynamic Island with state transitions (idle -> listening -> thinking -> locating -> assist -> acting -> idle)
-2. Animated indicators (cyan equalizer bars, dual-ring scanner, pulsing orb, breathing idle dot)
-3. Ghost Cursor with 4-dot motion trail & sonar ripple on arrival
-4. Laser Target Highlight boxes with corner HUD brackets and floating label
-5. Concentric Click Target Pulse lock ring
-6. Idle mini-pill and smooth auto-hide after inactivity
+1. Compact OpenCharm idle pill (`o   o`) blinking & glancing in Coal / True Black
+2. Vertical OpenCharm Notch Drop-Down expansion with live clock & typewriter captions
+3. Voice listening eyes (`O   O`) swelling dynamically with `set_voice_level()`
+4. Thinking (`o _ o` pondering + cursor blink) and Curious (`o   •`) moods
+5. Assist Mode (`o ? o` + Signal Orange `#FF5A1F` ring) + Ghost Cursor eye-tracking
+6. Expressive moods: Focused (`−   −`), Strain (`>   <`), Wink (`^   −`), Joy (`^ v ^`), Sleepy (`−   −` + `z`)
 """
 
 import os
@@ -25,85 +25,103 @@ from tools.overlay import (
     move_ghost_cursor,
     pulse_at,
     set_assist_mode_badge,
+    set_charm_color,
+    set_charm_mood,
     set_island_state,
+    set_notch_shelf,
+    set_voice_level,
     show_highlights,
     start_overlay_daemon,
     stop_overlay_daemon,
+    trigger_squish,
 )
 
 
 def run_demo() -> None:
     print("=" * 72, flush=True)
-    print("       ASTER OVERLAY ENGINE & TOP DYNAMIC ISLAND SHOWCASE", flush=True)
-    print("                (Jarvis Cyan HUD Edition)", flush=True)
+    print("      ASTER OPENCHARM NOTCH DROP-DOWN & COAL HUD SHOWCASE", flush=True)
     print("=" * 72, flush=True)
 
     # 1. Start Overlay Daemon (force capture visible so user/screen recorders can capture)
-    print("\n[Demo 1/8] Starting Overlay daemon...", flush=True)
+    print("\n[Demo 1/9] Starting Overlay daemon in Coal / True Black...", flush=True)
     ok = start_overlay_daemon(force_capture_visible=True)
     if not ok:
         print("[Demo ERROR] Failed to start overlay daemon. Exiting.", flush=True)
         return
+    set_charm_color("coal")
     print(f"[Demo] Overlay daemon running: {is_overlay_running()}", flush=True)
     set_island_state("idle")
-    time.sleep(1.5)
-
-    # 2. Listening State: Dynamic Island expands with animated cyan equalizer bars
-    print("\n[Demo 2/8] Voice trigger: 'Hey Aster, help me find settings'...", flush=True)
-    set_island_state("listening", "Listening...", "Voice stream active")
-    time.sleep(2.2)
-
-    # 3. Thinking State: Rotating Jarvis dual-ring scanner
-    print("\n[Demo 3/8] Aster text engine reasoning...", flush=True)
-    set_island_state("thinking", "Analyzing intent...", "Qwen 3.6 MoE")
     time.sleep(2.0)
 
-    # 4. Locating State: Grounding scanner
-    print("\n[Demo 4/8] Locating UI target on screen...", flush=True)
-    set_island_state("locating", "Locating 'Settings'...", "Foveated Grounding")
+    # 2. Listening State: Eyes O   O swell with voice amplitude
+    print("\n[Demo 2/9] Listening state (O   O + dynamic voice swell)...", flush=True)
+    set_island_state("listening", "Hey Aster, highlight Steam...", "Voice Stream Active")
+    for lvl in (0.2, 0.7, 0.95, 0.4, 0.85, 0.0):
+        set_voice_level(lvl)
+        time.sleep(0.28)
+
+    # 3. Thinking State: o _ o with upward pondering & blinking cursor
+    print("\n[Demo 3/9] Thinking state (o _ o pondering)...", flush=True)
+    set_island_state("thinking", "Analyzing intent...", "Qwen 3.6 MoE")
+    time.sleep(2.2)
+
+    # 4. Locating State: Curious o   •
+    print("\n[Demo 4/9] Locating state (curious o   •)...", flush=True)
+    set_island_state("locating", "Locating 'Windows Settings'...", "UIA + Foveated Grounding")
     time.sleep(1.8)
 
-    # 5. Assist Mode Activated + Ghost Cursor Flight
-    print("\n[Demo 5/8] Activating Assist Mode [ ASSIST ] and sweeping Ghost Cursor...", flush=True)
+    # 5. Assist Mode + Ghost Cursor Eye-Tracking + Signal Orange Ring
+    print("\n[Demo 5/9] Activating Assist Mode & sweeping Ghost Cursor (watch eyes track!)...", flush=True)
     set_assist_mode_badge(True)
-    set_island_state("assist", "Assist Mode Active", "Target Identified")
+    trigger_squish()
+    set_island_state("assist", "Pointing to Settings", "Assist Mode • Co-Pilot")
 
-    # Waypoint 1: Mid-screen traversal
-    move_ghost_cursor(400, 320, "Scanning UI...", duration_ms=450, pulse=False)
-    time.sleep(0.6)
+    # Sweep left -> bottom-right -> center so eyes visibly track the cursor
+    move_ghost_cursor(320, 420, "Scanning left...", duration_ms=480, pulse=False)
+    time.sleep(0.9)
+    move_ghost_cursor(1550, 820, "Scanning bottom-right...", duration_ms=520, pulse=False)
+    time.sleep(0.9)
 
-    # Waypoint 2: Lock onto Settings location with sonar arrival ripple
-    target_x, target_y = 960, 480
-    move_ghost_cursor(target_x, target_y, "Windows Settings", duration_ms=480, pulse=True)
-    time.sleep(1.2)
+    target_x, target_y = 960, 520
+    move_ghost_cursor(target_x, target_y, "Windows Settings", duration_ms=460, pulse=True)
+    time.sleep(1.0)
 
-    # 6. Laser Target Highlight Box with Corner HUD Brackets + Target Lock Pulse
-    print("\n[Demo 6/8] Projecting Laser Target Highlight & Lock-on Ring...", flush=True)
+    # 6. Laser Target Highlight Box (triggers Signal Orange #FF5A1F ask ring)
+    print("\n[Demo 6/9] Projecting Target Highlight + Needs-You Orange Ring...", flush=True)
     show_highlights(
         [{"box": (target_x - 80, target_y - 30, 160, 60), "label": "Settings Icon"}],
-        duration=4.5,
+        duration=3.5,
         move_ghost=False,
     )
     pulse_at(target_x, target_y, "TARGET LOCKED")
-    time.sleep(2.0)
-
-    # 7. Acting State: Cyan pulsing orb
-    print("\n[Demo 7/8] Executing desktop action...", flush=True)
-    set_island_state("acting", "Opening Settings...", "Executing click")
     time.sleep(2.2)
 
-    # 8. Returning to Idle & Auto-hide
-    print("\n[Demo 8/8] Action completed. Retracting highlights and returning to idle mini-pill...", flush=True)
+    # 7. Focused & Wink & Strain Moods
+    print("\n[Demo 7/9] Demonstrating Focused (−   −), Strain (>   <), and Wink (^   −)...", flush=True)
     clear_highlights()
     hide_ghost_cursor()
     set_assist_mode_badge(False)
-    set_island_state("idle")
-    print("[Demo] Dynamic Island is now in mini-pill mode (✦ Aster).", flush=True)
-    print("[Demo] Waiting 4.5 seconds to observe smooth auto-hide retracting off-screen...", flush=True)
-    time.sleep(4.5)
+    set_island_state("acting", "Executing action...", "Drive Mode", mood="focused")
+    time.sleep(1.3)
+    set_island_state("stuck", "Retrying target...", mood="strain")
+    time.sleep(1.1)
+    set_island_state("noted", "Remembered preference", mood="wink")
+    time.sleep(1.3)
+
+    # 8. Sleepy Mood + Persistent Bottom Shelf Preview (Music / Drop Zone)
+    print("\n[Demo 8/9] Demonstrating Shelf Status & Sleepy (−   − z)...", flush=True)
+    set_notch_shelf("Now Playing • Midnight City")
+    set_charm_mood("sleepy", "Quiet Hours", "Aster is resting")
+    time.sleep(2.0)
+    set_notch_shelf("")
+
+    # 9. Joy & Return to Compact Idle Pill
+    print("\n[Demo 9/9] Done (^ v ^) -> returning to compact idle pill...", flush=True)
+    set_island_state("done", "All set, Sir.", auto_idle_sec=1.6, mood="joy")
+    time.sleep(3.0)
 
     print("\n" + "=" * 72, flush=True)
-    print("      SHOWCASE COMPLETED SUCCESSFULLY (Jarvis Cyan HUD Online)", flush=True)
+    print("      SHOWCASE COMPLETED SUCCESSFULLY (OpenCharm Coal HUD Online)", flush=True)
     print("=" * 72, flush=True)
 
 

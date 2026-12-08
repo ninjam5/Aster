@@ -72,6 +72,68 @@ except Exception as e:
 
 
 # ============================================================================
+# SHARED /find COMMAND EXECUTOR
+# ============================================================================
+def _execute_find_command(goal: str) -> str:
+    """Locate UI matches for `/find <goal>`, highlight them, and clear the 'locating' notch state."""
+    from tools.vision import (
+        locate_ui_elements_boxed,
+        _qwen_vision_locate_boxes,
+        AUTHENTIC_LAUNCHER_TYPES,
+        STATIC_TEXT_TYPES,
+        is_launcher_or_desktop_target,
+    )
+    from tools.assist import highlight_regions
+
+    matches = []
+    try:
+        matches = locate_ui_elements_boxed(goal)
+
+        # Fall through to vision grounding when searching for desktop/screen elements
+        # if UIA returned zero authentic launcher controls or only static chat/document text
+        is_screen_search = is_launcher_or_desktop_target(goal)
+        if matches and (is_screen_search or all(m.get("type") in STATIC_TEXT_TYPES for m in matches)):
+            has_launcher = any(
+                m.get("type") in AUTHENTIC_LAUNCHER_TYPES or m.get("source") == "qwen-vision"
+                for m in matches
+            )
+            if not has_launcher:
+                print(f"[Find] /find '{goal}': UIA returned non-launcher/static text; falling through to Qwen vision boxes.")
+                vision_matches = _qwen_vision_locate_boxes(goal)
+                if vision_matches:
+                    matches = vision_matches
+    except Exception as e:
+        try:
+            from tools import overlay as _overlay
+            _overlay.set_island_state("failed", f"Find failed: {goal[:24]}", auto_idle_sec=3.0, mood="oops")
+        except Exception:
+            pass
+        return f'[Aster: /find error for "{goal}": {e}]'
+
+    if not matches:
+        try:
+            from tools import overlay as _overlay
+            _overlay.set_island_state("failed", f"Could not find '{goal[:28]}'", auto_idle_sec=3.0, mood="oops")
+        except Exception:
+            pass
+        return f'[Aster: Could not find "{goal}" on screen.]'
+
+    highlight_regions(matches)
+    try:
+        from tools import overlay as _overlay
+        _overlay.set_island_state(
+            "assist",
+            f"Highlighting {len(matches)} match(es) for '{goal[:24]}'",
+            "6s highlight",
+            auto_idle_sec=6.0,
+            mood="ask",
+        )
+    except Exception:
+        pass
+    return f'[Aster: Highlighting {len(matches)} match(es) for "{goal}".]'
+
+
+# ============================================================================
 # SHARED TELEGRAM RESPONSE DISPATCHER
 # ============================================================================
 def _dispatch_telegram_response(message, response_text):
@@ -447,7 +509,7 @@ if config.bot:
             try:
                 from tools import overlay as _overlay
                 _overlay.set_assist_mode_badge(True)
-                _overlay.set_island_state("assist", "Assist Mode Active", "Point & Highlight Only", auto_idle_sec=3.5)
+                _overlay.set_island_state("idle", "", "", mood="happy")
             except Exception:
                 pass
             config.bot.reply_to(message, "[Aster Assist Mode: ACTIVE. Co-Pilot Ghost Cursor will point and highlight without touching your mouse or keyboard.]")
@@ -456,7 +518,7 @@ if config.bot:
             try:
                 from tools import overlay as _overlay
                 _overlay.set_assist_mode_badge(False)
-                _overlay.set_island_state("idle", "Drive Mode Active", auto_idle_sec=3.0)
+                _overlay.set_island_state("idle", "", "", mood="neutral")
                 _overlay.clear_highlights()
             except Exception:
                 pass
@@ -488,36 +550,7 @@ if config.bot:
             config.bot.reply_to(message, "[Aster: Usage: /find <thing on screen>]")
             return
         goal = parts[1].strip()
-        from tools.vision import (
-            locate_ui_elements_boxed,
-            _qwen_vision_locate_boxes,
-            AUTHENTIC_LAUNCHER_TYPES,
-            STATIC_TEXT_TYPES,
-            is_launcher_or_desktop_target,
-        )
-        from tools.assist import highlight_regions
-
-        matches = locate_ui_elements_boxed(goal)
-
-        # Fall through to vision grounding when searching for desktop/screen elements
-        # if UIA returned zero authentic launcher controls or only static chat/document text
-        is_screen_search = is_launcher_or_desktop_target(goal)
-        if matches and (is_screen_search or all(m.get("type") in STATIC_TEXT_TYPES for m in matches)):
-            has_launcher = any(
-                m.get("type") in AUTHENTIC_LAUNCHER_TYPES or m.get("source") == "qwen-vision"
-                for m in matches
-            )
-            if not has_launcher:
-                print(f"[Find] /find '{goal}': UIA returned non-launcher/static text; falling through to Qwen vision boxes.")
-                vision_matches = _qwen_vision_locate_boxes(goal)
-                if vision_matches:
-                    matches = vision_matches
-
-        if not matches:
-            config.bot.reply_to(message, f'[Aster: Could not find "{goal}" on screen.]')
-            return
-        highlight_regions(matches)
-        config.bot.reply_to(message, f'[Aster: Highlighting {len(matches)} match(es) for "{goal}".]')
+        config.bot.reply_to(message, _execute_find_command(goal))
 
     @config.bot.message_handler(commands=['enroll'])
     def handle_enroll_command(message):
@@ -727,6 +760,14 @@ def start_background_services():
             _overlay.start_overlay_daemon()
         except Exception as _ov_err:
             print(f"[Aster Overlay] Daemon failed to start: {_ov_err}")
+
+    # Start Push-to-Talk daemon (Global ` key -> Deepgram Flux STT, no TTS)
+    if getattr(config, "PUSH_TO_TALK_ENABLED", True):
+        try:
+            from tools import push_to_talk as _push_to_talk
+            _push_to_talk.start_push_to_talk_daemon()
+        except Exception as _ptt_err:
+            print(f"[Aster PTT] Daemon failed to start: {_ptt_err}")
 
     # Start Aster-UI Vite dev server (http://localhost:5173)
     _ui_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Aster-UI")

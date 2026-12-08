@@ -3,7 +3,7 @@
 Provides instant procedural UI memory (layout summaries, keyboard-first actions,
 visual fallbacks, and anti-trap warnings) for both Desktop apps ("tier": "desktop")
 and Web domains ("tier": "web"), plus on-demand learning and self-healing via
-Gemini 3.8 Flash.
+Gemini 4 Hydrogen.
 """
 import base64
 import datetime
@@ -415,6 +415,40 @@ _GEMINI_PLAYBOOK_SYSTEM_PROMPT = (
 )
 
 
+_cached_platform_projects: dict[str, str] = {}
+_REGIONAL_MODEL_ERR_RE = re.compile(r"projects/([^/\s`'\"]+)/locations/([^/\s`'\"]+)/publishers/")
+
+
+def _format_platform_model_id(model_name: str, project_id: str = "", location: str = "global") -> str:
+    """Format a bare Gemini model ID for the global Vertex/Agent Platform endpoint when project is known."""
+    clean = (model_name or "").strip()
+    if not clean or clean.startswith("projects/"):
+        return clean
+    if clean.startswith("publishers/google/models/"):
+        clean = clean.split("publishers/google/models/", 1)[1]
+    elif clean.startswith("models/"):
+        clean = clean.split("models/", 1)[1]
+    proj = (project_id or "").strip()
+    loc = (location or "global").strip() or "global"
+    if proj:
+        return f"projects/{proj}/locations/{loc}/publishers/google/models/{clean}"
+    return clean
+
+
+def _build_gemini_client(api_key: str) -> Any:
+    """Construct a google-genai Client targeting Google Cloud Gemini Platform (aiplatform.googleapis.com)."""
+    import inspect
+    from google import genai
+
+    use_platform = bool(getattr(config, "GEMINI_USE_PLATFORM", True))
+    if use_platform:
+        params = inspect.signature(genai.Client.__init__).parameters
+        if "enterprise" in params:
+            return genai.Client(enterprise=True, api_key=api_key)
+        return genai.Client(vertexai=True, api_key=api_key)
+    return genai.Client(api_key=api_key)
+
+
 def _query_gemini_playbook(
     app_or_site: str,
     task: str = "",
@@ -422,14 +456,14 @@ def _query_gemini_playbook(
     existing_playbook: dict[str, Any] | None = None,
     screenshot_b64: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Query Gemini 3.8 Flash to learn, enrich, or self-heal a UI playbook JSON."""
-    api_key = getattr(config, "GEMINI_API_KEY", "") or config._secret("gemini", "api_key", default="")
-    model_name = getattr(config, "GEMINI_MODEL", "gemini-3.8-flash") or "gemini-3.8-flash"
+    """Query Gemini 4 Hydrogen (via Google Cloud Gemini Platform API) to learn, enrich, or self-heal a UI playbook JSON."""
+    api_key = (getattr(config, "GEMINI_API_KEY", "") or config._secret("gemini", "api_key", default="") or "").strip()
+    model_name = (getattr(config, "GEMINI_MODEL", "gemini-4-hydrogen") or "gemini-4-hydrogen").strip()
     if not api_key:
         return None, "Gemini API key not configured in secrets.yaml"
 
     try:
-        from google import genai
+        from google import genai  # noqa: F401
         from google.genai import types
     except Exception as e:
         return None, f"google-genai SDK not available: {e}"
@@ -458,9 +492,7 @@ def _query_gemini_playbook(
     prompt_text = "\n".join(context_lines)
 
     try:
-        import time
-
-        client = genai.Client(api_key=api_key)
+        client = _build_gemini_client(api_key)
         contents: list[Any] = []
         if screenshot_b64:
             try:
@@ -470,42 +502,75 @@ def _query_gemini_playbook(
                 pass
         contents.append(prompt_text)
 
-        models_to_try = [model_name]
-        for fb in ("gemini-3.5-flash", "gemini-flash-latest"):
-            if fb not in models_to_try:
-                models_to_try.append(fb)
+        use_platform = bool(getattr(config, "GEMINI_USE_PLATFORM", True))
+        location = (getattr(config, "GEMINI_LOCATION", "global") or "global").strip() or "global"
+        configured_project = (
+            getattr(config, "GEMINI_PROJECT", "")
+            or config._secret("gemini", "project", default="")
+            or ""
+        ).strip()
+        active_project = _cached_platform_projects.get(api_key) or configured_project
 
-        last_err = ""
-        for m in models_to_try:
-            try:
-                response = client.models.generate_content(
-                    model=m,
-                    contents=contents,
-                    config=types.GenerateContentConfig(
-                        system_instruction=_GEMINI_PLAYBOOK_SYSTEM_PROMPT,
-                        temperature=0.1,
-                        response_mime_type="application/json",
-                    ),
-                )
-                raw_text = (getattr(response, "text", None) or "").strip()
-                if not raw_text:
-                    last_err = f"{m} returned an empty response"
-                    continue
+        gen_cfg = types.GenerateContentConfig(
+            system_instruction=_GEMINI_PLAYBOOK_SYSTEM_PROMPT,
+            temperature=0.1,
+            response_mime_type="application/json",
+        )
 
-                # Strip accidental markdown code fences if any
-                if raw_text.startswith("```"):
-                    raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
+        target_model = (
+            _format_platform_model_id(model_name, active_project, location)
+            if use_platform
+            else model_name
+        )
 
-                parsed = json.loads(raw_text)
-                if isinstance(parsed, dict):
-                    return parsed, ""
-                last_err = f"{m} response was not a JSON object"
-            except Exception as e:
-                last_err = str(e)
-                time.sleep(1.0)
-                continue
+        def _invoke(m_id: str) -> Any:
+            return client.models.generate_content(
+                model=m_id,
+                contents=contents,
+                config=gen_cfg,
+            )
 
-        return None, f"Gemini playbook query failed: {last_err}"
+        try:
+            response = _invoke(target_model)
+        except Exception as first_err:
+            err_str = str(first_err)
+            if not use_platform or model_name.startswith("projects/"):
+                return None, f"Gemini playbook query failed: {err_str}"
+
+            # If a configured project mismatched a rotated API key (403), probe bare model to discover the key's project.
+            if active_project and ("PERMISSION_DENIED" in err_str or "403" in err_str):
+                try:
+                    response = _invoke(model_name)
+                except Exception as probe_err:
+                    err_str = str(probe_err)
+                else:
+                    err_str = ""
+
+            if err_str:
+                match = _REGIONAL_MODEL_ERR_RE.search(err_str)
+                if match:
+                    discovered_project, failed_region = match.group(1), match.group(2)
+                    if discovered_project and (failed_region != location or discovered_project != active_project):
+                        _cached_platform_projects[api_key] = discovered_project
+                        global_model = _format_platform_model_id(model_name, discovered_project, location)
+                        response = _invoke(global_model)
+                    else:
+                        return None, f"Gemini playbook query failed: {err_str}"
+                else:
+                    return None, f"Gemini playbook query failed: {err_str}"
+
+        raw_text = (getattr(response, "text", None) or "").strip()
+        if not raw_text:
+            return None, f"{model_name} returned an empty response"
+
+        # Strip accidental markdown code fences if any
+        if raw_text.startswith("```"):
+            raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.DOTALL).strip()
+
+        parsed = json.loads(raw_text)
+        if isinstance(parsed, dict):
+            return parsed, ""
+        return None, f"{model_name} response was not a JSON object"
     except Exception as e:
         return None, f"Gemini playbook query failed: {e}"
 
@@ -576,16 +641,26 @@ def _merge_or_normalize_playbook(
     }
 
 
+def _emit_playbook_learned(label: str) -> None:
+    """Best-effort OpenCharm 'learned' mood notification on the Dynamic Island."""
+    try:
+        from tools import overlay as _overlay
+        if hasattr(_overlay, "set_charm_mood"):
+            _overlay.set_charm_mood("learned", label, auto_idle_sec=2.5)
+    except Exception:
+        pass
+
+
 def get_ui_playbook(app_or_site: str, task: str = "", failed_step: str = "") -> str:
     """Retrieve, enrich, or self-heal the UI navigation playbook for `app_or_site`.
 
     - Mode A (Self-Healing): `failed_step` is non-empty -> captures current screen,
-      queries Gemini 3.8 Flash with the failure context + screenshot, updates the cached
+      queries Gemini 4 Hydrogen with the failure context + screenshot, updates the cached
       playbook on disk, and returns the healed playbook.
     - Mode B (Local Hit): `failed_step` is empty and playbook exists locally -> returns
-      immediately (or enriches via Gemini 3.8 Flash if `task` is not yet in `actions`).
-    - Mode C (Dynamic Learning): Playbook does not exist locally -> queries Gemini 3.8
-      Flash to synthesize and cache a new playbook in `Aster_Vault/playbooks/<slug>.json`.
+      immediately (or enriches via Gemini 4 Hydrogen if `task` is not yet in `actions`).
+    - Mode C (Dynamic Learning): Playbook does not exist locally -> queries Gemini 4
+      Hydrogen to synthesize and cache a new playbook in `Aster_Vault/playbooks/<slug>.json`.
     """
     target = (app_or_site or "").strip()
     if not target:
@@ -628,7 +703,8 @@ def get_ui_playbook(app_or_site: str, task: str = "", failed_step: str = "") -> 
                 source="self-healed",
             )
             save_playbook(healed)
-            return format_full_playbook(healed, header_prefix="[UI Playbook Self-Healed via Gemini 3.8 Flash]")
+            _emit_playbook_learned("Self-Healed UI Playbook")
+            return format_full_playbook(healed, header_prefix="[UI Playbook Self-Healed via Gemini 4 Hydrogen]")
 
         if existing is not None:
             return (
@@ -657,16 +733,18 @@ def get_ui_playbook(app_or_site: str, task: str = "", failed_step: str = "") -> 
                 screenshot_b64=screenshot_b64,
             )
             if enriched_raw is not None:
+                model_src = getattr(config, "GEMINI_MODEL", "gemini-4-hydrogen") or "gemini-4-hydrogen"
                 enriched = _merge_or_normalize_playbook(
                     enriched_raw,
                     app_or_site=target,
                     existing=existing,
-                    source="gemini-3.8-flash",
+                    source=model_src,
                 )
                 save_playbook(enriched)
+                _emit_playbook_learned("Enriched UI Playbook")
                 return format_full_playbook(
                     enriched,
-                    header_prefix="[UI Playbook Enriched via Gemini 3.8 Flash]",
+                    header_prefix="[UI Playbook Enriched via Gemini 4 Hydrogen]",
                 )
 
         meta = existing.setdefault("metadata", {})
@@ -678,7 +756,7 @@ def get_ui_playbook(app_or_site: str, task: str = "", failed_step: str = "") -> 
         return format_full_playbook(existing)
 
     # ------------------------------------------------------------------
-    # Mode C: Dynamic Learning via Gemini 3.8 Flash (no local playbook)
+    # Mode C: Dynamic Learning via Gemini 4 Hydrogen (no local playbook)
     # ------------------------------------------------------------------
     screenshot_b64 = None
     try:
@@ -693,16 +771,18 @@ def get_ui_playbook(app_or_site: str, task: str = "", failed_step: str = "") -> 
         screenshot_b64=screenshot_b64,
     )
     if learned_raw is not None:
+        model_src = getattr(config, "GEMINI_MODEL", "gemini-4-hydrogen") or "gemini-4-hydrogen"
         learned = _merge_or_normalize_playbook(
             learned_raw,
             app_or_site=target,
             existing=None,
-            source="gemini-3.8-flash",
+            source=model_src,
         )
         save_playbook(learned)
+        _emit_playbook_learned("Learned UI Playbook")
         return format_full_playbook(
             learned,
-            header_prefix="[UI Playbook Learned & Cached via Gemini 3.8 Flash]",
+            header_prefix="[UI Playbook Learned & Cached via Gemini 4 Hydrogen]",
         )
 
     return (

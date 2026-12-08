@@ -26,7 +26,7 @@ I'm submitting Aster as my project for the **Claude Builder / Life Sciences Prog
 - **Talks and listens** — a direct local WebSocket audio bridge (`WS /api/voice/ws`) and benched LiveKit WebRTC call with wake-word activation, barge-in, and sub-second local STT/TTS (Faster-Whisper `small.en` + Kokoro 82M), plus a Telegram bridge for text, voice notes, and photos.
 - **Sees** — reads the desktop screen via Windows UI Automation (Track 0) and Direct Qwen 3.6 Vision Grounding (Track 1) to click/type/scroll on command, describes webcam frames, and recognizes known faces.
 - **Remembers** — a hybrid ChromaDB + markdown memory pipeline that auto-consolidates facts every few turns, survives crashes, and recalls historical conversations with exact token budgeting.
-- **Navigates UIs with memory** — a Two-Tier UI Playbook engine (18 pre-seeded JSON playbooks across desktop apps and web domains) with bidirectional alias resolution and Gemini 3.8 Flash dynamic learning and multimodal self-healing.
+- **Navigates UIs with memory** — a Two-Tier UI Playbook engine (18 pre-seeded JSON playbooks across desktop apps and web domains) with bidirectional alias resolution and Gemini 4 Hydrogen dynamic learning and multimodal self-healing.
 - **Acts autonomously, safely** — 67 tools spanning system control, Spotify, Gmail/Calendar, screen automation, live web browsing (it opens sites and drives their own search bars like a human), and note-taking, all behind a single dispatch point with tiered permissions (read-only → ask-first → autonomous-with-guardrails).
 - **Notices things unprompted** — a background awareness daemon watches for prolonged distraction or unread mail and proactively nudges the owner — rate-limited and quiet-hours-aware so it never becomes noise.
 

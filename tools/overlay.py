@@ -15,12 +15,74 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("Aster.Overlay")
 
+OPENCHARM_SIGNAL_ORANGE = "#FF5A1F"
+
+OPENCHARM_COLORS: dict[str, dict[str, str]] = {
+    "coal":   {"id": "coal",   "name": "Coal",   "c": "#2B2C30", "g": "#F4F3EE", "key": "#FF5A1F"},
+    "white":  {"id": "white",  "name": "White",  "c": "#FFFFFF", "g": "#F4F3EE", "key": "#1E1F22"},
+    "cobalt": {"id": "cobalt", "name": "Cobalt", "c": "#4574FF", "g": "#9DB6FF", "key": "#FFD166"},
+    "lime":   {"id": "lime",   "name": "Lime",   "c": "#BDEB4E", "g": "#D6F78A", "key": "#1E1F22"},
+    "lilac":  {"id": "lilac",  "name": "Lilac",  "c": "#B39BFA", "g": "#D2C4FF", "key": "#1E1F22"},
+    "sun":    {"id": "sun",    "name": "Sun",    "c": "#FFCD5C", "g": "#FFDF93", "key": "#1E1F22"},
+    "cyan":   {"id": "cyan",   "name": "Cyan",   "c": "#00F0FF", "g": "#00F0FF", "key": "#38BDF8"},
+}
+
+OPENCHARM_FACES: dict[str, dict[str, Any]] = {
+    "neutral":   {"t": "Neutral",   "L": "o",  "R": "o"},
+    "happy":     {"t": "Happy",     "L": "^",  "R": "^"},
+    "joy":       {"t": "Joy",       "L": "^",  "R": "^",  "M": "v", "sl": 1.06, "sr": 1.06},
+    "cute":      {"t": "Cute",      "L": "^",  "R": "^",  "M": "w"},
+    "wink":      {"t": "Wink",      "L": "^",  "R": "−",  "tilt": -5},
+    "loved":     {"t": "Loved",     "L": "♥︎", "R": "♥︎", "sl": 0.9,  "sr": 0.9},
+    "listening": {"t": "Listening", "L": "O",  "R": "O",  "gy": -0.03},
+    "thinking":  {"t": "Thinking",  "L": "o",  "R": "o",  "M": "_", "gx": 0.05, "gy": -0.04, "tilt": 5, "fx": "cursor"},
+    "focused":   {"t": "Focused",   "L": "−",  "R": "−",  "rl": 9,   "rr": -9},
+    "curious":   {"t": "Curious",   "L": "o",  "R": "•",  "sl": 1.15, "tilt": -8, "gx": 0.02},
+    "confused":  {"t": "Confused",  "L": "o",  "R": "O",  "tilt": 7},
+    "surprised": {"t": "Surprised", "L": "O",  "R": "O",  "M": "o"},
+    "doubtful":  {"t": "Doubtful",  "L": "¬",  "R": "¬",  "gx": 0.06},
+    "unamused":  {"t": "Unamused",  "L": "−",  "R": "−",  "M": "_"},
+    "strain":    {"t": "Strain",    "L": ">",  "R": "<"},
+    "sad":       {"t": "Sad",       "L": "T",  "R": "T",  "gy": 0.02},
+    "oops":      {"t": "Oops",      "L": "x",  "R": "x"},
+    "dizzy":     {"t": "Dizzy",     "L": "@",  "R": "@",  "tilt": 10, "fx": "spin"},
+    "sleepy":    {"t": "Sleepy",    "L": "−",  "R": "−",  "dy": 0.04, "fx": "z"},
+    "learned":   {"t": "Learned",   "L": "*",  "R": "*",  "M": "v", "sl": 1.1, "sr": 1.1},
+    "money":     {"t": "Money",     "L": "$",  "R": "$"},
+    "ask":       {"t": "Needs you", "L": "o",  "R": "o",  "M": "?", "fx": "ask"},
+}
+
+STATE_TO_FACE: dict[str, str] = {
+    "idle": "neutral",
+    "greeting": "happy",
+    "listening": "listening",
+    "thinking": "thinking",
+    "locating": "curious",
+    "acting": "focused",
+    "working": "focused",
+    "speaking": "happy",
+    "assist": "ask",
+    "needs_you": "ask",
+    "done": "joy",
+    "stuck": "strain",
+    "failed": "oops",
+    "learned": "learned",
+    "noted": "wink",
+    "cost": "money",
+    "asleep": "sleepy",
+}
+
 # Thread-safe in-memory state dictionary
 _state_lock = threading.Lock()
 _overlay_state: dict[str, Any] = {
     "island_state": "idle",
     "island_text": "",
     "island_subtext": "",
+    "charm_mood": "neutral",
+    "charm_color": "coal",
+    "voice_level": 0.0,
+    "notch_shelf": "",
+    "mouse_near_notch": False,
     "assist_mode": False,
     "ghost_pos": None,            # tuple (x, y) or None
     "ghost_label": "",
@@ -34,6 +96,20 @@ _ready_event = threading.Event()
 _bridge = None
 _view = None
 _app = None
+_notch_hover_timer = None
+
+
+def _emit_bridge_signal(camel_name: str, snake_name: str, *args: Any) -> None:
+    """Emit a signal cleanly via the active Qt bridge, checking both CamelCase and snake_case names."""
+    global _bridge
+    if _bridge is None or not is_overlay_running():
+        return
+    try:
+        sig = getattr(_bridge, camel_name, None) or getattr(_bridge, snake_name, None)
+        if sig is not None:
+            sig.emit(*args)
+    except Exception as e:
+        logger.debug(f"[Overlay] Error emitting {camel_name}: {e}")
 
 
 def get_overlay_state() -> dict[str, Any]:
@@ -43,6 +119,11 @@ def get_overlay_state() -> dict[str, Any]:
             "island_state": _overlay_state["island_state"],
             "island_text": _overlay_state["island_text"],
             "island_subtext": _overlay_state["island_subtext"],
+            "charm_mood": _overlay_state["charm_mood"],
+            "charm_color": _overlay_state["charm_color"],
+            "voice_level": _overlay_state["voice_level"],
+            "notch_shelf": _overlay_state["notch_shelf"],
+            "mouse_near_notch": _overlay_state["mouse_near_notch"],
             "assist_mode": _overlay_state["assist_mode"],
             "ghost_pos": _overlay_state["ghost_pos"],
             "ghost_label": _overlay_state["ghost_label"],
@@ -137,27 +218,103 @@ def _normalize_box(item: Any) -> Optional[dict[str, Any]]:
     return None
 
 
-def set_island_state(state: str, text: str = "", subtext: str = "", auto_idle_sec: float = 0.0) -> None:
-    """Set the top Dynamic Island state and text.
+def _resolve_mood(state_or_mood: str, explicit_mood: str = "") -> str:
+    """Resolve an explicit mood or agent state name into one of the 22 OpenCharm faces."""
+    candidate = str(explicit_mood or "").strip().lower()
+    if candidate in OPENCHARM_FACES:
+        return candidate
+    state_key = str(state_or_mood or "").strip().lower()
+    if state_key in STATE_TO_FACE:
+        return STATE_TO_FACE[state_key]
+    if state_key in OPENCHARM_FACES:
+        return state_key
+    return "neutral"
 
-    States: "idle", "listening", "thinking", "locating", "acting", "speaking", "assist"
+
+def set_island_state(
+    state: str,
+    text: str = "",
+    subtext: str = "",
+    auto_idle_sec: float = 0.0,
+    mood: str = "",
+) -> None:
+    """Set the top Dynamic Island state, text, and resolved OpenCharm facial mood.
+
+    States: "idle", "listening", "thinking", "locating", "acting", "speaking",
+    "assist", "needs_you", "done", "stuck", "failed", "learned", "noted", "asleep"
     """
+    resolved_mood = _resolve_mood(state, mood)
     with _state_lock:
         _overlay_state["island_state"] = str(state)
         _overlay_state["island_text"] = str(text)
         _overlay_state["island_subtext"] = str(subtext)
+        _overlay_state["charm_mood"] = resolved_mood
 
     _ensure_daemon_running()
 
-    global _bridge
-    if _bridge is not None and is_overlay_running():
-        try:
-            if hasattr(_bridge, "sigIslandState"):
-                _bridge.sigIslandState.emit(str(state), str(text), str(subtext), float(auto_idle_sec))
-            elif hasattr(_bridge, "sig_island_state"):
-                _bridge.sig_island_state.emit(str(state), str(text), str(subtext), float(auto_idle_sec))
-        except Exception as e:
-            logger.debug(f"[Overlay] Error emitting sigIslandState: {e}")
+    _emit_bridge_signal("sigIslandState", "sig_island_state", str(state), str(text), str(subtext), float(auto_idle_sec))
+    _emit_bridge_signal("sigCharmMood", "sig_charm_mood", resolved_mood)
+
+
+def set_charm_mood(mood: str, text: str = "", subtext: str = "", auto_idle_sec: float = 0.0) -> None:
+    """Set an explicit OpenCharm facial expression (e.g. 'wink', 'curious', 'joy', 'ask')."""
+    resolved_mood = _resolve_mood("idle", mood)
+    with _state_lock:
+        _overlay_state["charm_mood"] = resolved_mood
+        if text:
+            _overlay_state["island_text"] = str(text)
+        if subtext:
+            _overlay_state["island_subtext"] = str(subtext)
+        cur_state = _overlay_state["island_state"]
+        cur_text = _overlay_state["island_text"]
+        cur_sub = _overlay_state["island_subtext"]
+
+    _ensure_daemon_running()
+
+    if text or subtext or auto_idle_sec > 0.0:
+        target_state = cur_state if cur_state != "idle" else resolved_mood
+        _emit_bridge_signal("sigIslandState", "sig_island_state", str(target_state), str(cur_text), str(cur_sub), float(auto_idle_sec))
+    _emit_bridge_signal("sigCharmMood", "sig_charm_mood", resolved_mood)
+
+
+def set_charm_color(color_id: str) -> None:
+    """Set the active OpenCharm identity palette ('coal', 'white', 'cobalt', 'lime', 'lilac', 'sun', 'cyan')."""
+    cid = str(color_id or "coal").strip().lower()
+    if cid not in OPENCHARM_COLORS:
+        cid = "coal"
+    with _state_lock:
+        _overlay_state["charm_color"] = cid
+
+    _ensure_daemon_running()
+    _emit_bridge_signal("sigCharmColor", "sig_charm_color", cid)
+
+
+def set_voice_level(level: float) -> None:
+    """Update live voice amplitude (0.0 .. 1.0) so listening eyes swell dynamically."""
+    try:
+        clamped = max(0.0, min(1.0, float(level)))
+    except Exception:
+        clamped = 0.0
+    with _state_lock:
+        _overlay_state["voice_level"] = clamped
+
+    _emit_bridge_signal("sigVoiceLevel", "sig_voice_level", clamped)
+
+
+def trigger_squish() -> None:
+    """Trigger the OpenCharm squash-and-bounce micro-reaction on the face."""
+    _ensure_daemon_running()
+    _emit_bridge_signal("sigSquish", "sig_squish")
+
+
+def set_notch_shelf(text: str) -> None:
+    """Set persistent bottom-shelf text in the expanded notch dropdown (e.g. music/drag status)."""
+    shelf = str(text or "")
+    with _state_lock:
+        _overlay_state["notch_shelf"] = shelf
+
+    _ensure_daemon_running()
+    _emit_bridge_signal("sigNotchShelf", "sig_notch_shelf", shelf)
 
 
 def set_assist_mode_badge(active: bool) -> None:
@@ -287,11 +444,11 @@ def pulse_at(x: int, y: int, label: str = "") -> None:
 
 def _run_qt_app(force_capture_visible: bool, qml_path: str) -> None:
     """Main function executing on the Qt daemon thread."""
-    global _bridge, _view, _app
+    global _bridge, _view, _app, _notch_hover_timer
 
     try:
-        from PySide6.QtCore import QObject, Qt, QUrl, Signal
-        from PySide6.QtGui import QColor, QGuiApplication, QSurfaceFormat
+        from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
+        from PySide6.QtGui import QColor, QCursor, QGuiApplication, QSurfaceFormat
         from PySide6.QtQuick import QQuickView
     except Exception as e:
         logger.warning(f"[Overlay] PySide6 import failed: {e}")
@@ -316,6 +473,12 @@ def _run_qt_app(force_capture_visible: bool, qml_path: str) -> None:
         sigShowHighlights = Signal(list, float, bool)
         sigClearHighlights = Signal()
         sigPulse = Signal(int, int, str)
+        sigCharmMood = Signal(str)
+        sigCharmColor = Signal(str)
+        sigVoiceLevel = Signal(float)
+        sigSquish = Signal()
+        sigMouseNotch = Signal(bool, int, int)
+        sigNotchShelf = Signal(str)
         sigQuit = Signal()
 
         sig_island_state = sigIslandState
@@ -325,6 +488,12 @@ def _run_qt_app(force_capture_visible: bool, qml_path: str) -> None:
         sig_show_highlights = sigShowHighlights
         sig_clear_highlights = sigClearHighlights
         sig_pulse = sigPulse
+        sig_charm_mood = sigCharmMood
+        sig_charm_color = sigCharmColor
+        sig_voice_level = sigVoiceLevel
+        sig_squish = sigSquish
+        sig_mouse_notch = sigMouseNotch
+        sig_notch_shelf = sigNotchShelf
         sig_quit = sigQuit
 
     _bridge = OverlayBridge()
@@ -378,17 +547,22 @@ def _run_qt_app(force_capture_visible: bool, qml_path: str) -> None:
                 exclude_capture = True
                 try:
                     import config
-                    exclude_capture = getattr(config, "OVERLAY_EXCLUDE_CAPTURE", True)
+                    exclude_capture = bool(getattr(config, "OVERLAY_EXCLUDE_CAPTURE", True)) and not bool(
+                        getattr(config, "OVERLAY_VISIBLE_IN_CAPTURE", False)
+                    )
                 except Exception:
                     pass
 
                 if exclude_capture:
                     WDA_EXCLUDEFROMCAPTURE = 0x00000011
                     ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
+                    logger.info("[Overlay] Capture visibility: EXCLUDED (WDA_EXCLUDEFROMCAPTURE)")
                 else:
                     ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, 0)
+                    logger.info("[Overlay] Capture visibility: VISIBLE in screenshots & screen recordings")
             else:
                 ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, 0)
+                logger.info("[Overlay] Capture visibility: VISIBLE (forced)")
         except Exception as e:
             logger.debug(f"[Overlay] Win32 style config error: {e}")
 
@@ -401,8 +575,14 @@ def _run_qt_app(force_capture_visible: bool, qml_path: str) -> None:
             import config
             idle_hide = bool(getattr(config, "OVERLAY_IDLE_HIDE", False))
             idle_hide_sec = float(getattr(config, "OVERLAY_IDLE_HIDE_SECONDS", 15.0))
+            charm_color = str(getattr(config, "OVERLAY_CHARM_COLOR", "coal")).strip().lower() or "coal"
+            if charm_color not in OPENCHARM_COLORS:
+                charm_color = "coal"
+            with _state_lock:
+                _overlay_state["charm_color"] = charm_color
             root.setProperty("idleAutoHide", idle_hide)
             root.setProperty("idleAutoHideMs", int(idle_hide_sec * 1000))
+            root.setProperty("charmColorId", charm_color)
         except Exception as e:
             logger.debug(f"[Overlay] Config property setup error: {e}")
 
@@ -418,10 +598,41 @@ def _run_qt_app(force_capture_visible: bool, qml_path: str) -> None:
     except Exception:
         pass
 
+    # Poll mouse position so hovering near the top-center notch smoothly expands the dropdown
+    _hover_state = {"near": False, "pos": (-1, -1)}
+
+    def _poll_mouse_near_notch() -> None:
+        try:
+            pos = QCursor.pos()
+            mx, my = int(pos.x()), int(pos.y())
+            geom = screen.geometry() if screen else None
+            cx = (geom.x() + geom.width() // 2) if geom else 960
+            top_y = geom.y() if geom else 0
+            x_thresh = 260 if _hover_state["near"] else 95
+            y_thresh = (top_y + 185) if _hover_state["near"] else (top_y + 62)
+            is_near = (abs(mx - cx) <= x_thresh) and (top_y <= my <= y_thresh)
+            if is_near != _hover_state["near"] or (is_near and (mx, my) != _hover_state["pos"]):
+                _hover_state["near"] = is_near
+                _hover_state["pos"] = (mx, my)
+                with _state_lock:
+                    _overlay_state["mouse_near_notch"] = is_near
+                if _bridge is not None:
+                    _bridge.sigMouseNotch.emit(is_near, mx, my)
+        except Exception:
+            pass
+
+    _notch_hover_timer = QTimer()
+    _notch_hover_timer.setInterval(80)
+    _notch_hover_timer.timeout.connect(_poll_mouse_near_notch)
+    _notch_hover_timer.start()
+
     _ready_event.set()
 
     # Qt GUI Event Loop
     _app.exec()
+
+    if _notch_hover_timer is not None:
+        _notch_hover_timer.stop()
 
     with _state_lock:
         _overlay_state["is_running"] = False

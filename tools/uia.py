@@ -388,6 +388,43 @@ def uia_nodes() -> tuple[list[dict], tuple[int, int]]:
         return [], (0, 0)
 
 
+def _descriptive_fallback(goal: str, candidates, desktop_size, is_desktop: bool):
+    """(candidate, score) from locator_common.descriptive_match, or None.
+
+    Runs only after the coverage scorer missed. Desktop-icon goals keep their
+    own strict path; desktop icons are never candidates for an in-window goal.
+    """
+    try:
+        import config
+        if not getattr(config, "UIA_DESCRIPTIVE_MATCH", True) or is_desktop:
+            return None
+    except Exception:
+        return None
+    try:
+        from tools.locator_common import descriptive_match
+        # Only the foreground window's own elements: the taskbar has a 'Search'
+        # button and pinned-app buttons that would answer an in-app goal ("the
+        # search box") with a click outside the app. Taskbar goals say so.
+        import re as _re
+        wants_taskbar = bool(_re.search(r"\b(?:taskbar|task bar|tray|start menu|start button)\b",
+                                        (goal or "").lower()))
+        pool = [c for c in candidates
+                if c.get("source") == "window" or (wants_taskbar and c.get("source") == "taskbar")]
+        try:
+            title = get_foreground_window_title() or ""
+        except Exception:
+            title = ""
+        cand, score, reason = descriptive_match(goal, pool, desktop_size, title)
+        if cand is None:
+            if reason.startswith("ambiguous"):
+                print(f"[Locator] UIA descriptive: {reason} — deferring to vision")
+            return None
+        return cand, score
+    except Exception as e:
+        print(f"[Locator] UIA descriptive match error: {e}")
+        return None
+
+
 def uia_locate_candidates(goal: str, candidates, desktop_size) -> dict | None:
     """Exact-score pre-collected candidates (same contract as uia_locate).
 
@@ -437,8 +474,27 @@ def uia_locate_candidates(goal: str, candidates, desktop_size) -> dict | None:
                 best = cand
 
         if best is None or best_score < _SCORE_THRESHOLD:
-            print(f"[Locator] UIA track: no match (best={best_score:.2f})")
-            return None
+            # Long descriptive goal ("the Message @X input box at the bottom of
+            # the chat"): the coverage scorer above cannot reach threshold, so ask
+            # the reverse question — does the goal NAME one on-screen element?
+            desc = _descriptive_fallback(goal, candidates, desktop_size, is_desktop)
+            if desc is None:
+                print(f"[Locator] UIA track: no match (best={best_score:.2f})")
+                return None
+            best, best_score = desc
+            x1, y1, x2, y2 = best["rect"]
+            cx = int((x1 + x2) / 2 * scale_x)
+            cy = int((y1 + y2) / 2 * scale_y)
+            print(f"[Locator] UIA match (descriptive): {best['name']!r} [{best['type']}] "
+                  f"score={best_score:.2f} -> ({cx},{cy})")
+            res = {
+                "x": cx, "y": cy, "source": "uia",
+                "text": best["name"], "score": round(best_score, 2),
+                "type": best["type"], "match": "descriptive",
+            }
+            if "source" in best:
+                res["node_source"] = best["source"]
+            return res
 
         x1, y1, x2, y2 = best["rect"]
         cx = int((x1 + x2) / 2 * scale_x)

@@ -55,6 +55,9 @@ runtime:
   structured_tool_results: true      # exact ToolResult(ok, text) failure detection for migrated tools; false = legacy FAILED/Error prefix-regex heuristic everywhere (core/tool_result.py)
   auto_compact: true                 # auto-run the /compact summarize-and-replace when context crosses the threshold below
   auto_compact_threshold: 0.75       # fraction of context_window that triggers auto-compaction (0.75 × 60k ≈ 45k tokens)
+  # ── KV prompt-cache protection (Qwen4) ──
+  kv_prefix_safe_effort: true        # vision/locator side calls inherit the server's reasoning effort so they share the main prompt prefix; false = send enable_thinking=false (forks the Qwen4 prompt at its first line → full re-read per call)
+  prune_in_turn_screenshots: false   # true = tombstone older screenshots every round (forks the cached prompt mid-turn); false = keep them until the end-of-turn purge
   debug: false                       # when true, mirror all terminal stdout/stderr to date-stamped files in Aster_Vault/console-logs/
 
 voice:
@@ -71,12 +74,20 @@ voice:
   deepgram_stt_model: flux-general-en     # flux-general-en | flux-general-multi
   deepgram_stt_keyterms: ["Aster"]        # bias recognition toward names/jargon
   deepgram_tts_model: flux-colin-en       # flux-{voice}-{language}; Colin = British male
+  push_to_talk_enabled: true              # hold-to-talk hotkey using Deepgram Nova-3 STT + Colin TTS
+  push_to_talk_key: "`"                   # backtick key (VK_OEM_3); hold to listen, release to send
+  push_to_talk_stt_model: nova-3          # Deepgram /v1/listen flagship model for Push-to-Talk accuracy
+  push_to_talk_tts_enabled: true          # Dynamic Island PTT TTS controller: false = silent visual notch only after holding '`', true = Colin TTS
 
 automation:
   # Minimum free system RAM (GB) before Aster launches its own browser for
   # browse_web/research. Below this it refuses with a readable message instead
   # of risking an OOM (the LLM engine's MoE experts + Chrome can exhaust RAM).
   browser_min_free_ram_gb: 1.5
+  # UIA locator: accept an accessibility-tree element when a long descriptive goal names it
+  # ("the Message @X input box at the bottom of the chat" -> 'Message @X'), refuse when two
+  # separate elements fit. false = the original coverage scorer only (every long goal goes to vision).
+  uia_descriptive_match: true
   # DOM-first perception motor (tools/dom.py). When enabled, web tasks are
   # driven through the attached browser's accessibility tree (Playwright over
   # CDP) and Windows tasks through a UIA shortlist before the UIA / Qwen vision grounding
@@ -104,6 +115,10 @@ automation:
   laya_margin_threshold: 0.25    # top-1 minus top-2 probability needed to act
   laya_keep_resident: false      # false = unload on last release (saves ~1-2 GB RAM)
   # laya_log_path: Aster_Vault/system1_log.jsonl   # decision log for calibration
+  # UI Playbook dynamic learning & self-healing via Google Cloud Gemini Platform (aiplatform.googleapis.com):
+  gemini_model: gemini-4-hydrogen
+  gemini_location: global        # global endpoint required for frontier models like gemini-4-hydrogen
+  gemini_platform: true          # true = Google Cloud Gemini Platform (aiplatform.googleapis.com); false = legacy AI Studio (generativelanguage.googleapis.com)
 
 discord_conversation:
   # "Aster's self-respect" — spec: conversation-ending.md. A Laya-bound hostility gate
@@ -120,6 +135,10 @@ discord_conversation:
 vision:
   # Max width (px) for screenshots sent to the vision model; 0 = full resolution.
   screenshot_max_width: 1280
+  # Send the vision-locate call as a standalone one-shot (no persona/tool schemas, thinking off).
+  # Only enable with an engine that parks the displaced main conversation
+  # (PolyStrata --conversation-cache-mib > 0 and RAM to spare); otherwise the next round re-reads everything.
+  slim_locate: false
 
 overlay:
   # Desktop Companion Overlay & Humanized Motor (Clicky Integration)
@@ -130,8 +149,10 @@ overlay:
   idle_auto_hide: false          # Automatically fade out the top island when Aster is idle (false keeps sleek mini-pill docked)
   idle_hide_seconds: 15.0        # Seconds of idle inactivity before fading out (if idle_auto_hide is true)
   ghost_cursor: true             # Show an animated ghost cursor indicating Aster's current focal point
-  exclude_from_capture: true     # Exclude overlay window from screen capture/screenshots (WDA_EXCLUDEFROMCAPTURE)
-  accent_color: "#00F0FF"        # Signature Jarvis Cyan glow color
+  visible_in_capture: false      # Tech demo / recording mode: set true so the Dynamic Island & Ghost Cursor appear in screenshots, OBS, and Discord streams
+  exclude_from_capture: true     # Legacy alias (setting false also makes overlay capture-visible; visible_in_capture: true takes priority)
+  accent_color: "#00F0FF"        # Legacy accent color fallback
+  charm_color: "coal"            # OpenCharm palette: coal (true black + warm white + orange signal) | white | cobalt | lime | lilac | sun | cyan
   smooth_mouse: true             # Humanized smooth mouse trajectories via cubic ease-out Bezier arcs
   smooth_mouse_duration: 0.28    # Baseline duration (seconds) for mouse flight (~400px nominal)
   human_typing: true             # Hybrid natural typing: human cadence typing for short ASCII text, clipboard paste for large/unicode

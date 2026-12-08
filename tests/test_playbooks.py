@@ -256,6 +256,80 @@ def test_gemini_dynamic_learning_and_self_healing(tmp_path, monkeypatch):
     assert healed["metadata"]["source"] == "self-healed"
 
 
+def test_gemini_client_routes_to_aiplatform_endpoint(monkeypatch):
+    """Verify Gemini client targets Google Cloud's Gemini Platform API (aiplatform.googleapis.com) with gemini-4-hydrogen only."""
+    monkeypatch.setattr(config, "GEMINI_USE_PLATFORM", True)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
+    playbooks._cached_platform_projects.clear()
+
+    assert config.GEMINI_MODEL == "gemini-4-hydrogen"
+
+    client = playbooks._build_gemini_client("AQ.test-platform-key")
+    base_url = client._api_client._http_options.base_url
+    assert "aiplatform.googleapis.com" in base_url
+    assert "generativelanguage.googleapis.com" not in base_url
+    assert bool(client._api_client.vertexai) is True
+    assert client._api_client._http_options.headers["x-goog-api-key"] == "AQ.test-platform-key"
+
+    # Case 1: With GEMINI_PROJECT set, formats straight to projects/<id>/locations/global/publishers/google/models/gemini-4-hydrogen
+    # and NEVER falls back to flash models.
+    tried_models: list[str] = []
+
+    class _FakeModelsFail:
+        def generate_content(self, *, model, contents, config):
+            tried_models.append(model)
+            raise RuntimeError("simulated failure")
+
+    class _FakeClientFail:
+        models = _FakeModelsFail()
+
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "AQ.test-platform-key")
+    monkeypatch.setattr(config, "GEMINI_PROJECT", "123456789")
+    monkeypatch.setattr(config, "GEMINI_LOCATION", "global")
+    monkeypatch.setattr(config, "GEMINI_MODEL", "gemini-4-hydrogen")
+    monkeypatch.setattr(playbooks, "_build_gemini_client", lambda key: _FakeClientFail())
+
+    parsed, err = playbooks._query_gemini_playbook("Notion", task="new page")
+    assert parsed is None
+    assert "simulated failure" in err
+    assert tried_models == [
+        "projects/123456789/locations/global/publishers/google/models/gemini-4-hydrogen"
+    ]
+
+    # Case 2: If GEMINI_PROJECT is blank and regional cluster returns 404 with project number,
+    # auto-discovers project and retries on locations/global with gemini-4-hydrogen.
+    discovered_calls: list[str] = []
+
+    class _FakeResp:
+        text = '{"id": "notion", "tier": "desktop", "name": "Notion", "actions": {}}'
+
+    class _FakeModelsDiscover:
+        def generate_content(self, *, model, contents, config):
+            discovered_calls.append(model)
+            if model == "gemini-4-hydrogen":
+                raise RuntimeError(
+                    "404 NOT_FOUND. Publisher model `projects/999888777/locations/europe-west1/publishers/google/models/gemini-4-hydrogen` was not found"
+                )
+            return _FakeResp()
+
+    class _FakeClientDiscover:
+        models = _FakeModelsDiscover()
+
+    playbooks._cached_platform_projects.clear()
+    monkeypatch.setattr(config, "GEMINI_PROJECT", "")
+    monkeypatch.setattr(config, "_secret", lambda *a, **kw: "")
+    monkeypatch.setattr(playbooks, "_build_gemini_client", lambda key: _FakeClientDiscover())
+
+    parsed_ok, err_ok = playbooks._query_gemini_playbook("Notion", task="new page")
+    assert err_ok == ""
+    assert parsed_ok is not None and parsed_ok["id"] == "notion"
+    assert discovered_calls == [
+        "gemini-4-hydrogen",
+        "projects/999888777/locations/global/publishers/google/models/gemini-4-hydrogen",
+    ]
+
+
 def test_locator_anti_container_scoring():
     """Verify that locator_common uses order-independent Strict Token Coverage to reject skeleton containers."""
     from tools.locator_common import parse_goal, score_text

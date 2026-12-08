@@ -6,21 +6,37 @@ Item {
     anchors.fill: parent
 
     // =========================================================================
-    // COLOR PALETTE — Jarvis Cyan / Electric Blue Glass HUD
+    // COLOR PALETTE — OpenCharm Coal / True Black + Legacy Cyan Compatibility
     // =========================================================================
     readonly property color colNeonCyan: "#00F0FF"
     readonly property color colElectricBlue: "#38BDF8"
     readonly property color colDeepBlue: "#0EA5E9"
-    readonly property color colDarkGlass: "#E8080D16"
+    readonly property color colDarkGlass: "#EB050506"
     readonly property color colBorderCyan: "#6600F0FF"
     readonly property color colFillCyan: "#1A00F0FF"
-    readonly property color colTextWhite: "#F8FAFC"
-    readonly property color colTextMuted: "#94A3B8"
+    readonly property color colTextWhite: "#F4F3EE"
+    readonly property color colTextMuted: "#8A8A8A"
+
+    readonly property color colTrueBlack: "#000000"
+    readonly property color colCoalBorder: "#2B2C30"
+    readonly property color colWarmWhite: "#F4F3EE"
+    readonly property color colSignalOrange: "#FF5A1F"
+
+    readonly property var charmPalettes: ({
+        "coal":   { shell: "#2B2C30", glyph: "#F4F3EE", accent: "#FF5A1F", fill: "#22F4F3EE", text: "#F4F3EE" },
+        "white":  { shell: "#FFFFFF", glyph: "#F4F3EE", accent: "#F4F3EE", fill: "#22F4F3EE", text: "#F4F3EE" },
+        "cobalt": { shell: "#4574FF", glyph: "#9DB6FF", accent: "#4574FF", fill: "#224574FF", text: "#F4F3EE" },
+        "lime":   { shell: "#BDEB4E", glyph: "#D6F78A", accent: "#BDEB4E", fill: "#22BDEB4E", text: "#F4F3EE" },
+        "lilac":  { shell: "#B39BFA", glyph: "#D2C4FF", accent: "#B39BFA", fill: "#22B39BFA", text: "#F4F3EE" },
+        "sun":    { shell: "#FFCD5C", glyph: "#FFDF93", accent: "#FFCD5C", fill: "#22FFCD5C", text: "#F4F3EE" },
+        "cyan":   { shell: "#00F0FF", glyph: "#00F0FF", accent: "#38BDF8", fill: "#1A00F0FF", text: "#F8FAFC" }
+    })
 
     // =========================================================================
-    // STATE PROPERTIES
+    // STATE PROPERTIES (isIdle stays within top 40 lines per test contract)
     // =========================================================================
-    property string islandState: "idle"     // "idle", "listening", "thinking", "locating", "acting", "speaking", "assist"
+    property string islandState: "idle"     // "idle", "listening", "thinking", "locating", "acting", "speaking", "assist", "needs_you", "done", "stuck", "failed", "noted", "learned", "asleep"
+    readonly property bool isIdle: (islandState === "idle")
     property string statusText: ""
     property string subText: ""
     property bool assistModeActive: false
@@ -28,7 +44,89 @@ Item {
     property int idleAutoHideMs: 15000      // 15 seconds grace period when idle auto-hide is enabled
     property bool islandHidden: false
 
-    readonly property bool isIdle: (islandState === "idle")
+    // OpenCharm identity & procedural face properties
+    property string charmMood: "neutral"
+    property string charmColorId: "coal"
+    property real voiceLevel: 0.0
+    property bool mouseNearNotch: false
+    property real mouseNotchX: 960
+    property real mouseNotchY: 0
+    property string notchShelfText: ""
+    property string clockString: Qt.formatTime(new Date(), "hh:mm")
+
+    readonly property var activePalette: charmPalettes[charmColorId] ? charmPalettes[charmColorId] : charmPalettes.coal
+    readonly property color colActiveGlyph: activePalette.glyph
+    readonly property color colActiveAccent: activePalette.accent
+    readonly property color colActiveBorder: activePalette.shell
+    readonly property color colActiveFill: activePalette.fill
+    readonly property color colHudGlass: (charmColorId === "cyan") ? "#E8080D16" : "#EB050506"
+
+    readonly property color colListeningBlue: "#3B82F6"
+    readonly property color colListeningBlueSoft: "#60A5FA"
+
+    readonly property bool isListeningBlue: (islandState === "listening")
+    readonly property bool isAskRing: (charmMood === "ask" || islandState === "needs_you" || (islandState === "assist" && highlightModel.count > 0))
+    readonly property bool isOrangeMode: (!isListeningBlue && (assistModeActive || isAskRing))
+    readonly property bool isAlertOrDoneState: (
+        (islandState === "done" && statusText !== "") ||
+        islandState === "needs_you" ||
+        islandState === "failed" ||
+        islandState === "stuck"
+    )
+    readonly property bool isExpanded: (mouseNearNotch || notchShelfText !== "" || isAlertOrDoneState)
+
+    // OpenCharm 22 Moods Definition
+    readonly property var charmFaces: ({
+        "neutral":   { t: "Neutral",   l: "o", r: "o", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "happy":     { t: "Happy",     l: "^", r: "^", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "joy":       { t: "Joy",       l: "^", r: "^", m: "v", gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1.06, sr: 1.06, tilt: 0,  fx: "" },
+        "cute":      { t: "Cute",      l: "^", r: "^", m: "w", gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "wink":      { t: "Wink",      l: "^", r: "−", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: -5, fx: "" },
+        "loved":     { t: "Loved",     l: "♥", r: "♥", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 0.9,  sr: 0.9,  tilt: 0,  fx: "" },
+        "listening": { t: "Listening", l: "O", r: "O", m: "",  gx: 0,    gy: -0.03, dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "thinking":  { t: "Thinking",  l: "o", r: "o", m: "_", gx: 0.05, gy: -0.04, dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 5,  fx: "cursor" },
+        "focused":   { t: "Focused",   l: "−", r: "−", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 9, rr: -9, sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "curious":   { t: "Curious",   l: "o", r: "•", m: "",  gx: 0.02, gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1.15, sr: 1,    tilt: -8, fx: "" },
+        "confused":  { t: "Confused",  l: "o", r: "O", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 7,  fx: "" },
+        "surprised": { t: "Surprised", l: "O", r: "O", m: "o", gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "doubtful":  { t: "Doubtful",  l: "¬", r: "¬", m: "",  gx: 0.06, gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "unamused":  { t: "Unamused",  l: "−", r: "−", m: "_", gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "strain":    { t: "Strain",    l: ">", r: "<", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "sad":       { t: "Sad",       l: "T", r: "T", m: "",  gx: 0,    gy: 0.02,  dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "oops":      { t: "Oops",      l: "x", r: "x", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "dizzy":     { t: "Dizzy",     l: "@", r: "@", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 10, fx: "spin" },
+        "sleepy":    { t: "Sleepy",    l: "−", r: "−", m: "",  gx: 0,    gy: 0,     dy: 0.04, dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "z" },
+        "learned":   { t: "Learned",   l: "*", r: "*", m: "v", gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1.1,  sr: 1.1,  tilt: 0,  fx: "" },
+        "money":     { t: "Money",     l: "$", r: "$", m: "",  gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "" },
+        "ask":       { t: "Needs you", l: "o", r: "o", m: "?", gx: 0,    gy: 0,     dy: 0,    dl: 0, dr: 0, rl: 0, rr: 0,  sl: 1,    sr: 1,    tilt: 0,  fx: "ask" }
+    })
+
+    readonly property var currentFace: charmFaces[charmMood] ? charmFaces[charmMood] : charmFaces.neutral
+    readonly property var mouthFlapFrames: ["o", "−", "O", "o", "−"]
+
+    // Procedural "Alive" Animation State
+    property bool isBlinking: false
+    property bool doubleBlinkPending: false
+    property real lookTargetX: 0.0
+    property real lookTargetY: 0.0
+    property real lookX: lookTargetX
+    property real lookY: lookTargetY
+    property real breathPhase: 0.0
+    property real breathOffset: 0.0
+    property real popScale: 1.0
+    property real squishX: 1.0
+    property real squishY: 1.0
+    property real spinAngle: 0.0
+    property real zPhase: 0.0
+    property bool cursorBlinkOn: true
+    property string activeMouthFlap: ""
+    property int mouthFlapIdx: 0
+    property string fullTypeTarget: ""
+    property string typedStatusText: ""
+    property int typeCharIndex: 0
+
+    Behavior on lookX { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
+    Behavior on lookY { NumberAnimation { duration: 150; easing.type: Easing.OutQuad } }
 
     // Ghost cursor properties
     property real ghostX: width > 0 ? width / 2 : 960
@@ -61,7 +159,7 @@ Item {
     }
 
     // =========================================================================
-    // TIMERS
+    // TIMERS & PROCEDURAL LIFE ENGINE (tokens.json timings)
     // =========================================================================
     // Auto-idle timer (for transitions back to idle after auto_idle_sec)
     Timer {
@@ -78,10 +176,151 @@ Item {
         interval: idleAutoHideMs
         repeat: false
         onTriggered: {
-            // NEVER hide the island when Assist Mode is active or auto-hide is disabled!
-            if (islandState === "idle" && !assistModeActive && idleAutoHide) {
+            // NEVER hide the island when Assist Mode is active, hovered, or auto-hide is disabled!
+            if (islandState === "idle" && !assistModeActive && !mouseNearNotch && idleAutoHide) {
                 islandHidden = true;
             }
+        }
+    }
+
+    // Live clock update (every 15s)
+    Timer {
+        id: clockTimer
+        interval: 15000
+        repeat: true
+        running: true
+        onTriggered: {
+            clockString = Qt.formatTime(new Date(), "hh:mm");
+        }
+    }
+
+    // Procedural Blink Timer (120ms quick, occasional double or 320ms slow blink)
+    Timer {
+        id: blinkTriggerTimer
+        interval: 2800
+        repeat: false
+        running: true
+        onTriggered: {
+            if (currentFace.fx !== "z" && currentFace.fx !== "spin") {
+                var r = Math.random() * 100;
+                var dur = (r >= 22 && r < 32) ? 320 : 120;
+                doubleBlinkPending = (!doubleBlinkPending && r < 22);
+                isBlinking = true;
+                blinkEndTimer.interval = dur;
+                blinkEndTimer.restart();
+            } else {
+                blinkTriggerTimer.interval = 2600;
+                blinkTriggerTimer.restart();
+            }
+        }
+    }
+
+    Timer {
+        id: blinkEndTimer
+        interval: 120
+        repeat: false
+        onTriggered: {
+            isBlinking = false;
+            if (doubleBlinkPending) {
+                doubleBlinkPending = false;
+                blinkTriggerTimer.interval = 140;
+            } else {
+                blinkTriggerTimer.interval = 2400 + Math.random() * 3400;
+            }
+            blinkTriggerTimer.restart();
+        }
+    }
+
+    // Procedural Breathing (~25 fps sine wave; deeper/slower asleep)
+    Timer {
+        id: breathTimer
+        interval: 40
+        repeat: true
+        running: true
+        onTriggered: {
+            var period = (currentFace.fx === "z") ? 6400.0 : 4200.0;
+            breathPhase = (breathPhase + 40.0) % 640000;
+            var amp = (currentFace.fx === "z") ? 0.55 : 0.35;
+            breathOffset = Math.sin((2.0 * Math.PI * breathPhase) / period) * amp * 4.0;
+            if (currentFace.fx === "spin") {
+                spinAngle = (spinAngle + (360.0 * 40.0 / 1100.0)) % 360.0;
+            } else if (spinAngle !== 0.0) {
+                spinAngle = 0.0;
+            }
+            if (currentFace.fx === "z") {
+                zPhase = ((breathPhase % 2400.0) / 2400.0);
+            }
+        }
+    }
+
+    // Procedural Glance & Cursor Gaze Tracker
+    Timer {
+        id: glanceTimer
+        interval: 1800
+        repeat: false
+        running: true
+        onTriggered: {
+            updateGazeTarget();
+            var ponder = (charmMood === "thinking");
+            glanceTimer.interval = ponder ? (1600 + Math.random() * 1600) : (1100 + Math.random() * 2200);
+            glanceTimer.restart();
+        }
+    }
+
+    // Thinking Cursor Blink Timer (500ms)
+    Timer {
+        id: cursorBlinkTimer
+        interval: 500
+        repeat: true
+        running: currentFace.fx === "cursor" || isTypingActive
+        onTriggered: {
+            cursorBlinkOn = !cursorBlinkOn;
+        }
+    }
+
+    readonly property bool isTypingActive: (isExpanded && fullTypeTarget !== "" && typedStatusText.length < fullTypeTarget.length)
+
+    // Typewriter Text & Mouth Flap Timer (22ms per char, 110ms mouth flap)
+    Timer {
+        id: typewriterTimer
+        interval: 22
+        repeat: true
+        running: false
+        onTriggered: {
+            if (typeCharIndex < fullTypeTarget.length) {
+                typeCharIndex += 1;
+                typedStatusText = fullTypeTarget.slice(0, typeCharIndex);
+                if (islandState === "speaking" || islandState === "done" || islandState === "assist" || islandState === "needs_you") {
+                    mouthFlapIdx = (Math.floor((typeCharIndex * 22) / 110)) % mouthFlapFrames.length;
+                    activeMouthFlap = mouthFlapFrames[mouthFlapIdx];
+                }
+            } else {
+                typewriterTimer.stop();
+                activeMouthFlap = "";
+            }
+        }
+    }
+
+    // Pop Animation on Mood Change (320ms OutBack)
+    SequentialAnimation {
+        id: popAnim
+        NumberAnimation { target: rootOverlay; property: "popScale"; from: 0.72; to: 1.0; duration: 320; easing.type: Easing.OutBack }
+    }
+
+    // Squish Squash-and-Bounce Animation (520ms damped spring)
+    SequentialAnimation {
+        id: squishAnim
+        ParallelAnimation {
+            NumberAnimation { target: rootOverlay; property: "squishX"; to: 1.12; duration: 90; easing.type: Easing.OutQuad }
+            NumberAnimation { target: rootOverlay; property: "squishY"; to: 0.78; duration: 90; easing.type: Easing.OutQuad }
+        }
+        ParallelAnimation {
+            NumberAnimation { target: rootOverlay; property: "squishX"; to: 0.96; duration: 150; easing.type: Easing.InOutQuad }
+            NumberAnimation { target: rootOverlay; property: "squishY"; to: 1.07; duration: 150; easing.type: Easing.InOutQuad }
+        }
+        ParallelAnimation {
+            NumberAnimation { target: rootOverlay; property: "squishX"; to: 1.0; duration: 240; easing.type: Easing.OutElastic }
+            NumberAnimation { target: rootOverlay; property: "squishY"; to: 1.0; duration: 240; easing.type: Easing.OutElastic }
         }
     }
 
@@ -93,6 +332,7 @@ Item {
         onTriggered: {
             if (highlightModel.count === 0) {
                 ghostOpacity = 0.0;
+                updateGazeTarget();
             }
         }
     }
@@ -109,22 +349,159 @@ Item {
     // =========================================================================
     // PUBLIC API / CONTROL FUNCTIONS
     // =========================================================================
+    function updateGazeTarget() {
+        var sw = rootOverlay.width > 0 ? rootOverlay.width : 1920;
+        var sh = rootOverlay.height > 0 ? rootOverlay.height : 1080;
+        if (ghostOpacity > 0.05 && ghostTargetX >= 0) {
+            var gxNorm = ((ghostTargetX / sw) - 0.5) * 2.8;
+            var gyNorm = (ghostTargetY / sh) * 2.2;
+            lookTargetX = Math.max(-1.4, Math.min(1.4, gxNorm));
+            lookTargetY = Math.max(-1.4, Math.min(1.4, gyNorm));
+            return;
+        }
+        if (mouseNearNotch) {
+            var mxNorm = ((mouseNotchX - (sw / 2)) / 180.0) * 1.2;
+            var myNorm = (mouseNotchY / 110.0) * 0.9;
+            lookTargetX = Math.max(-1.2, Math.min(1.2, mxNorm));
+            lookTargetY = Math.max(-0.4, Math.min(1.2, myNorm));
+            return;
+        }
+        if (charmMood === "thinking") {
+            lookTargetX = (lookTargetX > 0 ? -0.6 : 0.6) * (0.6 + Math.random() * 0.4);
+            lookTargetY = -0.9 + Math.random() * 0.4;
+            return;
+        }
+        lookTargetX = (Math.random() * 2.0) - 1.0;
+        lookTargetY = (Math.random() * 2.0) - 1.0;
+    }
+
+    function resolveMoodForState(stateName) {
+        var s = (stateName || "idle").toLowerCase();
+        var map = {
+            "idle": "neutral",
+            "greeting": "happy",
+            "listening": "listening",
+            "thinking": "thinking",
+            "locating": "curious",
+            "acting": "focused",
+            "working": "focused",
+            "speaking": "happy",
+            "assist": "ask",
+            "needs_you": "ask",
+            "done": "joy",
+            "stuck": "strain",
+            "failed": "oops",
+            "learned": "learned",
+            "noted": "wink",
+            "cost": "money",
+            "asleep": "sleepy"
+        };
+        if (map[s]) return map[s];
+        if (charmFaces[s]) return s;
+        return "neutral";
+    }
+
+    function startTypewriter(target) {
+        var str = target || "";
+        if (str === fullTypeTarget && typedStatusText === str) {
+            return;
+        }
+        fullTypeTarget = str;
+        // Live speech streams word-for-word; never wipe and replay from index 0
+        if (islandState === "listening") {
+            typewriterTimer.stop();
+            activeMouthFlap = "";
+            typedStatusText = str;
+            typeCharIndex = str.length;
+            return;
+        }
+        // Pure prefix extension (e.g. same string kept across state transitions)
+        if (typedStatusText !== "" && str.indexOf(typedStatusText) === 0) {
+            typeCharIndex = typedStatusText.length;
+            if (typeCharIndex < str.length) {
+                typewriterTimer.restart();
+            } else {
+                typewriterTimer.stop();
+                activeMouthFlap = "";
+            }
+            return;
+        }
+        typeCharIndex = 0;
+        typedStatusText = "";
+        activeMouthFlap = "";
+        if (str.length > 0) {
+            typewriterTimer.restart();
+        } else {
+            typewriterTimer.stop();
+        }
+    }
+
+    function setCharmMood(moodName) {
+        var m = (moodName || "neutral").toLowerCase();
+        if (!charmFaces[m]) m = "neutral";
+        if (m !== charmMood) {
+            charmMood = m;
+            popAnim.restart();
+            updateGazeTarget();
+        }
+    }
+
+    function setCharmColor(colorName) {
+        var c = (colorName || "coal").toLowerCase();
+        charmColorId = charmPalettes[c] ? c : "coal";
+    }
+
+    function setVoiceLevel(level) {
+        voiceLevel = Math.max(0.0, Math.min(1.0, level || 0.0));
+    }
+
+    function squishCharm() {
+        squishAnim.restart();
+    }
+
+    function setNotchShelf(text) {
+        notchShelfText = text || "";
+    }
+
+    function setMouseNotch(near, mx, my) {
+        var wasNear = mouseNearNotch;
+        mouseNearNotch = !!near;
+        if (mx !== undefined) mouseNotchX = mx;
+        if (my !== undefined) mouseNotchY = my;
+        if (mouseNearNotch) {
+            islandHidden = false;
+            idleAutoHideTimer.stop();
+            updateGazeTarget();
+            if (!wasNear) {
+                squishCharm();
+            }
+        } else if (wasNear) {
+            updateGazeTarget();
+            if (islandState === "idle" && idleAutoHide && !assistModeActive) {
+                idleAutoHideTimer.restart();
+            }
+        }
+    }
+
     function setIsland(stateName, primary, secondary, autoIdleSec) {
         islandState = stateName || "idle";
         statusText = primary || "";
         subText = secondary || "";
+
+        setCharmMood(resolveMoodForState(islandState));
+        startTypewriter(statusText);
 
         // Waking up from auto-hide
         islandHidden = false;
         idleAutoHideTimer.stop();
 
         if (islandState === "idle") {
-            if (idleAutoHide && !assistModeActive) {
+            if (idleAutoHide && !assistModeActive && !mouseNearNotch) {
                 idleAutoHideTimer.restart();
             }
         } else {
             if (autoIdleSec && autoIdleSec > 0) {
-                autoIdleTimer.interval = autoIdleSec * 1000;
+                autoIdleTimer.interval = Math.round(autoIdleSec * 1000) + (statusText.length * 22);
                 autoIdleTimer.restart();
             } else {
                 autoIdleTimer.stop();
@@ -137,7 +514,8 @@ Item {
         if (assistModeActive) {
             islandHidden = false;
             idleAutoHideTimer.stop();
-        } else if (islandState === "idle" && idleAutoHide) {
+            squishCharm();
+        } else if (islandState === "idle" && idleAutoHide && !mouseNearNotch) {
             idleAutoHideTimer.restart();
         }
     }
@@ -157,6 +535,7 @@ Item {
         // Trigger movement from current position (or Top Island on first show) to (tx, ty)
         ghostX = tx;
         ghostY = ty;
+        updateGazeTarget();
         if (samePos && ghostPulseOnArrival) {
             ghostRippleAnim.restart();
         }
@@ -164,7 +543,10 @@ Item {
 
     function hideGhost() {
         ghostOpacity = 0.0;
+        ghostTargetX = -100;
+        ghostTargetY = -100;
         ghostAutoHideTimer.stop();
+        updateGazeTarget();
     }
 
     function displayHighlights(boxes, duration, moveGhostToFirst) {
@@ -274,6 +656,42 @@ Item {
         function onSig_pulse(x, y, label) {
             triggerPulse(x, y, label);
         }
+        function onSigCharmMood(moodName) {
+            setCharmMood(moodName);
+        }
+        function onSig_charm_mood(moodName) {
+            setCharmMood(moodName);
+        }
+        function onSigCharmColor(colorName) {
+            setCharmColor(colorName);
+        }
+        function onSig_charm_color(colorName) {
+            setCharmColor(colorName);
+        }
+        function onSigVoiceLevel(level) {
+            setVoiceLevel(level);
+        }
+        function onSig_voice_level(level) {
+            setVoiceLevel(level);
+        }
+        function onSigSquish() {
+            squishCharm();
+        }
+        function onSig_squish() {
+            squishCharm();
+        }
+        function onSigMouseNotch(near, mx, my) {
+            setMouseNotch(near, mx, my);
+        }
+        function onSig_mouse_notch(near, mx, my) {
+            setMouseNotch(near, mx, my);
+        }
+        function onSigNotchShelf(text) {
+            setNotchShelf(text);
+        }
+        function onSig_notch_shelf(text) {
+            setNotchShelf(text);
+        }
     }
 
     // =========================================================================
@@ -304,38 +722,39 @@ Item {
                 }
                 Component.onCompleted: boxFadeInAnim.start()
 
-                // Laser glow background & border
+                // Laser glow background & border (matches active Charm palette or Signal Orange on ask)
                 Rectangle {
+                    id: boxFrame
                     anchors.fill: parent
                     radius: 8
-                    color: colFillCyan
-                    border.color: colNeonCyan
+                    color: colActiveFill
+                    border.color: isAskRing ? colSignalOrange : colActiveGlyph
                     border.width: 2.5
 
-                    // Breathing border aura
+                    // Subtle breathing border aura
                     SequentialAnimation on border.color {
                         loops: Animation.Infinite
-                        ColorAnimation { to: colElectricBlue; duration: 900 }
-                        ColorAnimation { to: colNeonCyan; duration: 900 }
+                        ColorAnimation { to: colActiveAccent; duration: 900 }
+                        ColorAnimation { to: (isAskRing ? colSignalOrange : colActiveGlyph); duration: 900 }
                     }
                 }
 
                 // --- Corner HUD Bracket Accents ---
                 // Top-Left Corner
-                Rectangle { x: -2; y: -2; width: 14; height: 3; color: colNeonCyan; radius: 1.5 }
-                Rectangle { x: -2; y: -2; width: 3; height: 14; color: colNeonCyan; radius: 1.5 }
+                Rectangle { x: -2; y: -2; width: 14; height: 3; color: colActiveAccent; radius: 1.5 }
+                Rectangle { x: -2; y: -2; width: 3; height: 14; color: colActiveAccent; radius: 1.5 }
 
                 // Top-Right Corner
-                Rectangle { x: parent.width - 12; y: -2; width: 14; height: 3; color: colNeonCyan; radius: 1.5 }
-                Rectangle { x: parent.width - 1; y: -2; width: 3; height: 14; color: colNeonCyan; radius: 1.5 }
+                Rectangle { x: parent.width - 12; y: -2; width: 14; height: 3; color: colActiveAccent; radius: 1.5 }
+                Rectangle { x: parent.width - 1; y: -2; width: 3; height: 14; color: colActiveAccent; radius: 1.5 }
 
                 // Bottom-Left Corner
-                Rectangle { x: -2; y: parent.height - 1; width: 14; height: 3; color: colNeonCyan; radius: 1.5 }
-                Rectangle { x: -2; y: parent.height - 12; width: 3; height: 14; color: colNeonCyan; radius: 1.5 }
+                Rectangle { x: -2; y: parent.height - 1; width: 14; height: 3; color: colActiveAccent; radius: 1.5 }
+                Rectangle { x: -2; y: parent.height - 12; width: 3; height: 14; color: colActiveAccent; radius: 1.5 }
 
                 // Bottom-Right Corner
-                Rectangle { x: parent.width - 12; y: parent.height - 1; width: 14; height: 3; color: colNeonCyan; radius: 1.5 }
-                Rectangle { x: parent.width - 1; y: parent.height - 12; width: 3; height: 14; color: colNeonCyan; radius: 1.5 }
+                Rectangle { x: parent.width - 12; y: parent.height - 1; width: 14; height: 3; color: colActiveAccent; radius: 1.5 }
+                Rectangle { x: parent.width - 1; y: parent.height - 12; width: 3; height: 14; color: colActiveAccent; radius: 1.5 }
 
                 // Floating label pill above the box (or below if near top of screen)
                 Rectangle {
@@ -345,17 +764,18 @@ Item {
                     height: 20
                     width: boxLabelText.implicitWidth + 14
                     radius: 6
-                    color: colDarkGlass
-                    border.color: colNeonCyan
+                    color: colHudGlass
+                    border.color: isOrangeMode ? colSignalOrange : colActiveBorder
                     border.width: 1.5
 
                     Text {
                         id: boxLabelText
                         anchors.centerIn: parent
                         text: model.boxLabel
-                        color: colNeonCyan
+                        color: colActiveGlyph
                         font.pixelSize: 10
                         font.bold: true
+                        font.family: "Cascadia Mono"
                     }
                 }
             }
@@ -363,7 +783,7 @@ Item {
     }
 
     // =========================================================================
-    // 2. GHOST CURSOR & MOTION TRAIL LAYER
+    // 2. GHOST CURSOR & MOTION TRAIL LAYER (Matches Active Charm Palette)
     // =========================================================================
     Item {
         id: ghostLayer
@@ -383,8 +803,8 @@ Item {
             Rectangle {
                 anchors.centerIn: parent
                 width: 6; height: 6; radius: 3
-                color: colNeonCyan
-                opacity: 0.15
+                color: colActiveAccent
+                opacity: 0.22
             }
         }
 
@@ -398,8 +818,8 @@ Item {
             Rectangle {
                 anchors.centerIn: parent
                 width: 8; height: 8; radius: 4
-                color: colElectricBlue
-                opacity: 0.28
+                color: colActiveGlyph
+                opacity: 0.34
             }
         }
 
@@ -413,8 +833,8 @@ Item {
             Rectangle {
                 anchors.centerIn: parent
                 width: 11; height: 11; radius: 5.5
-                color: colElectricBlue
-                opacity: 0.42
+                color: colActiveAccent
+                opacity: 0.50
             }
         }
 
@@ -428,8 +848,8 @@ Item {
             Rectangle {
                 anchors.centerIn: parent
                 width: 14; height: 14; radius: 7
-                color: colNeonCyan
-                opacity: 0.60
+                color: colActiveGlyph
+                opacity: 0.68
             }
         }
 
@@ -471,7 +891,7 @@ Item {
                 anchors.centerIn: parent
                 width: 44; height: 44; radius: 22
                 color: "transparent"
-                border.color: colNeonCyan
+                border.color: colActiveAccent
                 border.width: 2.0
                 scale: 0.3
                 opacity: 0.0
@@ -495,26 +915,35 @@ Item {
                 }
             }
 
-            // Outer Aura Ring
+            // Outer True-Black / Coal Aura Ring (Orange when Assist Mode is active)
             Rectangle {
                 anchors.centerIn: parent
                 width: 28; height: 28; radius: 14
-                color: colFillCyan
-                border.color: colElectricBlue
-                border.width: 1.5
+                color: colHudGlass
+                border.color: isOrangeMode ? colSignalOrange : colActiveBorder
+                border.width: 2.0
 
                 SequentialAnimation on scale {
                     loops: Animation.Infinite
-                    NumberAnimation { to: 1.15; duration: 750; easing.type: Easing.InOutQuad }
-                    NumberAnimation { to: 0.90; duration: 750; easing.type: Easing.InOutQuad }
+                    NumberAnimation { to: 1.14; duration: 750; easing.type: Easing.InOutQuad }
+                    NumberAnimation { to: 0.92; duration: 750; easing.type: Easing.InOutQuad }
                 }
             }
 
-            // Glowing Center Orb
+            // Inner Accent Ring
             Rectangle {
                 anchors.centerIn: parent
-                width: 12; height: 12; radius: 6
-                color: colNeonCyan
+                width: 20; height: 20; radius: 10
+                color: "transparent"
+                border.color: colActiveAccent
+                border.width: 1.5
+            }
+
+            // Warm White / Active Center Orb
+            Rectangle {
+                anchors.centerIn: parent
+                width: 10; height: 10; radius: 5
+                color: colActiveGlyph
 
                 // Core White Spark
                 Rectangle {
@@ -532,17 +961,18 @@ Item {
                 height: 22
                 width: ghostLabelText.implicitWidth + 14
                 radius: 6
-                color: colDarkGlass
-                border.color: colNeonCyan
+                color: colHudGlass
+                border.color: isOrangeMode ? colSignalOrange : colActiveBorder
                 border.width: 1.5
 
                 Text {
                     id: ghostLabelText
                     anchors.centerIn: parent
                     text: ghostLabel
-                    color: colTextWhite
+                    color: colActiveGlyph
                     font.pixelSize: 10
                     font.bold: true
+                    font.family: "Cascadia Mono"
                 }
             }
         }
@@ -564,7 +994,7 @@ Item {
             anchors.centerIn: parent
             width: 48; height: 48; radius: 24
             color: "transparent"
-            border.color: colNeonCyan
+            border.color: colActiveAccent
             border.width: 2.5
             scale: 2.0
             opacity: 0.0
@@ -576,17 +1006,17 @@ Item {
             anchors.centerIn: parent
             width: 32; height: 32; radius: 16
             color: "transparent"
-            border.color: colElectricBlue
+            border.color: colActiveGlyph
             border.width: 2.0
             scale: 0.4
             opacity: 0.0
         }
 
         // Crosshair Ticks
-        Rectangle { id: tickT; anchors.horizontalCenter: parent.horizontalCenter; y: -24; width: 2; height: 8; color: colNeonCyan }
-        Rectangle { id: tickB; anchors.horizontalCenter: parent.horizontalCenter; y: 16; width: 2; height: 8; color: colNeonCyan }
-        Rectangle { id: tickL; anchors.verticalCenter: parent.verticalCenter; x: -24; width: 8; height: 2; color: colNeonCyan }
-        Rectangle { id: tickR; anchors.verticalCenter: parent.verticalCenter; x: 16; width: 8; height: 2; color: colNeonCyan }
+        Rectangle { id: tickT; anchors.horizontalCenter: parent.horizontalCenter; y: -24; width: 2; height: 8; color: colActiveGlyph }
+        Rectangle { id: tickB; anchors.horizontalCenter: parent.horizontalCenter; y: 16; width: 2; height: 8; color: colActiveGlyph }
+        Rectangle { id: tickL; anchors.verticalCenter: parent.verticalCenter; x: -24; width: 8; height: 2; color: colActiveGlyph }
+        Rectangle { id: tickR; anchors.verticalCenter: parent.verticalCenter; x: 16; width: 8; height: 2; color: colActiveGlyph }
 
         // Pulse Label
         Rectangle {
@@ -596,17 +1026,18 @@ Item {
             height: 18
             width: pulseLabelText.implicitWidth + 10
             radius: 5
-            color: colDarkGlass
-            border.color: colNeonCyan
+            color: colHudGlass
+            border.color: colActiveAccent
             border.width: 1.0
 
             Text {
                 id: pulseLabelText
                 anchors.centerIn: parent
                 text: pulseLabel
-                color: colNeonCyan
+                color: colActiveGlyph
                 font.pixelSize: 9
                 font.bold: true
+                font.family: "Cascadia Mono"
             }
         }
 
@@ -662,279 +1093,275 @@ Item {
     }
 
     // =========================================================================
-    // 4. TOP DYNAMIC ISLAND
+    // 4. TOP DYNAMIC ISLAND — OPENCHARM NOTCH DROP-DOWN (1.35X COAL / ORANGE HUD)
     // =========================================================================
     Rectangle {
         id: dynamicIsland
         anchors.horizontalCenter: parent.horizontalCenter
         readonly property bool isIdle: rootOverlay.isIdle
+        readonly property string expandedTitle: {
+            if (typedStatusText !== "") return typedStatusText;
+            if (statusText !== "") return statusText;
+            if (assistModeActive) return "Assist Mode • Co-Pilot";
+            return "Aster • Ready";
+        }
+        readonly property string expandedSubtitle: {
+            if (subText !== "") return subText;
+            if (notchShelfText !== "") return notchShelfText;
+            if (assistModeActive) return "Point & Highlight Only";
+            if (mouseNearNotch) return "Drop files or ask Aster";
+            return "";
+        }
 
-        // Slide down to 14, or -48 when hidden
-        y: islandHidden ? -48 : (islandState === "idle" ? 10 : 14)
+        // Slide down to top edge cleanly, or retract offscreen when hidden
+        y: islandHidden ? -260 : 8
         opacity: islandHidden ? 0.0 : 1.0
 
         Behavior on y {
-            NumberAnimation { duration: 320; easing.type: Easing.OutBack }
+            NumberAnimation { duration: 300; easing.type: Easing.OutBack }
         }
         Behavior on opacity {
-            NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
         }
 
-        // Width & Height & Radius smoothly morph based on active vs idle
-        readonly property real targetWidth: rootOverlay.isIdle ?
-            (assistModeActive ? 154 : 110) :
-            Math.max(220, Math.min(620, contentRow.implicitWidth + 48))
+        // Morph cleanly between 1.35x Compact Idle Pill (132x46) and OpenCharm Notch Drop-Down
+        readonly property real targetWidth: isExpanded ?
+            Math.max(380, Math.min(540, Math.max(statusText.length * 9 + 110, subText.length * 8 + 110))) :
+            132
+
+        readonly property real targetHeight: isExpanded ?
+            Math.max(118, Math.min(240, topStrip.height + dropdownColumn.implicitHeight + 30)) :
+            46
 
         width: targetWidth
-        height: rootOverlay.isIdle ? 30 : 40
-        radius: rootOverlay.isIdle ? 15 : 20
+        height: targetHeight
+        radius: isExpanded ? 24 : 23
+        clip: true
 
         Behavior on width {
-            NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
         }
         Behavior on height {
-            NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
         }
         Behavior on radius {
-            NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
+            NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
         }
 
-        // Translucent dark glass Obsidian HUD
-        color: colDarkGlass
-        border.color: colBorderCyan
-        border.width: 1.5
-
-        // Subtle glow aura line on bottom edge
-        Rectangle {
-            anchors.bottom: parent.bottom
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: parent.width * 0.75
-            height: 1
-            color: colNeonCyan
-            opacity: rootOverlay.isIdle ? 0.3 : 0.7
-            Behavior on opacity {
-                NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
-            }
+        // True Black screen surface + Coal / Orange / Blue outer perimeter
+        color: (charmColorId === "cyan") ? colDarkGlass : colTrueBlack
+        border.color: isListeningBlue ? colListeningBlue : (isOrangeMode ? colSignalOrange : colActiveBorder)
+        border.width: (isListeningBlue || isOrangeMode) ? 2.5 : 1.75
+        Behavior on color {
+            ColorAnimation { duration: 160 }
+        }
+        Behavior on border.color {
+            ColorAnimation { duration: 160 }
         }
 
-        // Island Content Row
-        Row {
+        // OpenCharm Notch Content Column
+        Column {
             id: contentRow
-            anchors.centerIn: parent
-            spacing: rootOverlay.isIdle ? 6 : 10
-            Behavior on spacing {
-                NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
-            }
+            anchors.fill: parent
+            anchors.topMargin: isExpanded ? 10 : 0
+            anchors.bottomMargin: isExpanded ? 12 : 0
+            anchors.leftMargin: 20
+            anchors.rightMargin: 20
+            spacing: isExpanded ? 7 : 0
 
-            // -------------------------------------------------------------
-            // Indicator Widget
-            // -------------------------------------------------------------
+            // -----------------------------------------------------------------
+            // TOP STRIP: Clock (Left) | Living Charm Face (Center) | Badge (Right)
+            // -----------------------------------------------------------------
             Item {
-                id: indicatorContainer
-                width: rootOverlay.isIdle ? 12 : 20
-                height: rootOverlay.isIdle ? 12 : 20
-                anchors.verticalCenter: parent.verticalCenter
-                Behavior on width {
-                    NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
-                }
-                Behavior on height {
-                    NumberAnimation { duration: 250; easing.type: Easing.OutCubic }
-                }
+                id: topStrip
+                width: parent.width
+                height: isExpanded ? 42 : parent.height
 
-                // State: "listening" or "speaking" -> 4 animated equalizer bars
+                // Left Ear: Digital Clock (visible when expanded)
                 Row {
-                    id: eqBars
-                    visible: !rootOverlay.isIdle && (islandState === "listening" || islandState === "speaking")
-                    anchors.centerIn: parent
-                    spacing: 2.5
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 6
+                    visible: isExpanded
+                    opacity: isExpanded ? 1.0 : 0.0
+                    Behavior on opacity { NumberAnimation { duration: 180 } }
 
-                    Repeater {
-                        model: 4
-                        Rectangle {
-                            id: eqBar
-                            width: 2.5
-                            radius: 1.25
-                            color: colNeonCyan
-                            height: 6
+                    Rectangle {
+                        width: 7; height: 7; radius: 3.5
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: isListeningBlue ? colListeningBlueSoft : (isOrangeMode ? colSignalOrange : (rootOverlay.isIdle ? colTextMuted : colActiveAccent))
+                    }
 
-                            SequentialAnimation on height {
-                                running: eqBars.visible
-                                loops: Animation.Infinite
-                                NumberAnimation {
-                                    to: (index === 0 ? 16 : index === 1 ? 19 : index === 2 ? 14 : 17)
-                                    duration: (index === 0 ? 240 : index === 1 ? 320 : index === 2 ? 280 : 360)
-                                    easing.type: Easing.InOutQuad
-                                }
-                                NumberAnimation {
-                                    to: 5
-                                    duration: (index === 0 ? 260 : index === 1 ? 300 : index === 2 ? 250 : 330)
-                                    easing.type: Easing.InOutQuad
-                                }
-                            }
-                        }
+                    Text {
+                        text: clockString
+                        color: colTextMuted
+                        font.pixelSize: 13
+                        font.bold: true
+                        font.family: "Cascadia Mono"
+                        anchors.verticalCenter: parent.verticalCenter
                     }
                 }
 
-                // State: "thinking" or "locating" -> rotating dual-ring scanner
+                // Centerpiece: Procedural OpenCharm Glyph Face (1.35x Scale)
                 Item {
-                    id: scannerRing
-                    visible: !rootOverlay.isIdle && (islandState === "thinking" || islandState === "locating")
+                    id: charmFaceContainer
                     anchors.centerIn: parent
-                    width: 18; height: 18
+                    width: 90
+                    height: 40
 
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 9
-                        color: "transparent"
-                        border.color: colNeonCyan
-                        border.width: 1.5
+                    // Swell during active listening voice amplitude
+                    readonly property real voiceSwell: (charmMood === "listening") ? (1.0 + 0.22 * voiceLevel) : 1.0
+                    readonly property real faceTilt: currentFace.tilt || 0
+                    readonly property real gazeOffsetX: ((currentFace.gx || 0) * 46.0) + (lookX * 6.0)
+                    readonly property real gazeOffsetY: ((currentFace.gy || 0) * 32.0) + ((currentFace.dy || 0) * 30.0) + (lookY * 4.0) + (breathOffset * 1.35)
 
-                        // Small scanner notch
-                        Rectangle {
-                            x: 7; y: -1
-                            width: 4; height: 3
-                            radius: 1
-                            color: colElectricBlue
+                    transform: [
+                        Scale {
+                            origin.x: 45; origin.y: 20
+                            xScale: popScale * squishX * charmFaceContainer.voiceSwell
+                            yScale: popScale * squishY * charmFaceContainer.voiceSwell
+                        },
+                        Rotation {
+                            origin.x: 45; origin.y: 20
+                            angle: charmFaceContainer.faceTilt
+                            Behavior on angle { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                         }
+                    ]
+
+                    // Left Eye
+                    Text {
+                        id: leftEyeText
+                        x: 15 + charmFaceContainer.gazeOffsetX
+                        y: 4 + charmFaceContainer.gazeOffsetY + ((currentFace.dl || 0) * 28)
+                        width: 24
+                        height: 30
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: isBlinking ? "−" : currentFace.l
+                        color: isAskRing ? colSignalOrange : colActiveGlyph
+                        font.pixelSize: isExpanded ? 20 : 22
+                        font.weight: Font.ExtraBold
+                        font.family: "Cascadia Mono"
+                        rotation: (currentFace.rl || 0) + spinAngle
+                        scale: currentFace.sl || 1.0
                     }
 
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 8; height: 8; radius: 4
-                        color: colDeepBlue
-
-                        SequentialAnimation on scale {
-                            running: scannerRing.visible
-                            loops: Animation.Infinite
-                            NumberAnimation { to: 1.25; duration: 550; easing.type: Easing.InOutQuad }
-                            NumberAnimation { to: 0.70; duration: 550; easing.type: Easing.InOutQuad }
-                        }
+                    // Optional Mouth / Thinking Cursor / Mouth Flap
+                    Text {
+                        id: mouthText
+                        readonly property string rawMouth: (activeMouthFlap !== "") ? activeMouthFlap : (currentFace.m || "")
+                        visible: rawMouth !== "" && !(currentFace.fx === "cursor" && !cursorBlinkOn && activeMouthFlap === "")
+                        x: 34 + charmFaceContainer.gazeOffsetX
+                        y: 8 + charmFaceContainer.gazeOffsetY
+                        width: 22
+                        height: 28
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: rawMouth
+                        color: isAskRing ? colSignalOrange : colActiveGlyph
+                        font.pixelSize: 15
+                        font.weight: Font.ExtraBold
+                        font.family: "Cascadia Mono"
                     }
 
-                    RotationAnimator on rotation {
-                        running: scannerRing.visible
-                        from: 0; to: 360
-                        duration: 1200
-                        loops: Animation.Infinite
+                    // Right Eye
+                    Text {
+                        id: rightEyeText
+                        x: 51 + charmFaceContainer.gazeOffsetX
+                        y: 4 + charmFaceContainer.gazeOffsetY + ((currentFace.dr || 0) * 28)
+                        width: 24
+                        height: 30
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: isBlinking ? "−" : currentFace.r
+                        color: isAskRing ? colSignalOrange : colActiveGlyph
+                        font.pixelSize: isExpanded ? 20 : 22
+                        font.weight: Font.ExtraBold
+                        font.family: "Cascadia Mono"
+                        rotation: (currentFace.rr || 0) + spinAngle
+                        scale: currentFace.sr || 1.0
+                    }
+
+                    // Floating 'z' particle for sleepy mood
+                    Text {
+                        visible: currentFace.fx === "z"
+                        text: "z"
+                        color: colActiveGlyph
+                        font.pixelSize: 12
+                        font.bold: true
+                        font.family: "Cascadia Mono"
+                        x: 74 + (zPhase * 8)
+                        y: 16 - (zPhase * 14)
+                        opacity: Math.sin(zPhase * Math.PI)
                     }
                 }
 
-                // State: "acting" or "assist" -> glowing pulsing cyan orb
-                Item {
-                    id: actingOrb
-                    visible: !rootOverlay.isIdle && (islandState === "acting" || islandState === "assist")
-                    anchors.centerIn: parent
-                    width: 18; height: 18
-
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 16; height: 16; radius: 8
-                        color: "transparent"
-                        border.color: colNeonCyan
-                        border.width: 1.5
-
-                        SequentialAnimation on scale {
-                            running: actingOrb.visible
-                            loops: Animation.Infinite
-                            NumberAnimation { to: 1.5; duration: 600; easing.type: Easing.OutQuad }
-                            NumberAnimation { to: 0.9; duration: 600; easing.type: Easing.InQuad }
-                        }
-                        SequentialAnimation on opacity {
-                            running: actingOrb.visible
-                            loops: Animation.Infinite
-                            NumberAnimation { to: 0.2; duration: 600 }
-                            NumberAnimation { to: 0.9; duration: 600 }
-                        }
-                    }
-
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 8; height: 8; radius: 4
-                        color: colNeonCyan
-                    }
-                }
-
-                // State: "idle" -> subtle breathing cyan dot
+                // Right Ear: Status / Assist Pill Badge (visible when expanded)
                 Rectangle {
-                    id: idleDot
-                    visible: rootOverlay.isIdle
-                    anchors.centerIn: parent
-                    width: 6; height: 6; radius: 3
-                    color: colNeonCyan
+                    visible: isExpanded
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 22
+                    width: badgeText.implicitWidth + 14
+                    radius: 11
+                    color: isListeningBlue ? "#263B82F6" : (isOrangeMode ? "#26FF5A1F" : "#18FFFFFF")
+                    border.color: isListeningBlue ? colListeningBlue : (isOrangeMode ? colSignalOrange : colActiveBorder)
+                    border.width: 1.0
 
-                    SequentialAnimation on opacity {
-                        running: idleDot.visible
-                        loops: Animation.Infinite
-                        NumberAnimation { to: 0.35; duration: 1100; easing.type: Easing.InOutQuad }
-                        NumberAnimation { to: 1.0; duration: 1100; easing.type: Easing.InOutQuad }
+                    Text {
+                        id: badgeText
+                        anchors.centerIn: parent
+                        text: isListeningBlue ? "LISTENING" : (isAskRing ? "NEEDS YOU" : (assistModeActive ? "ASSIST" : currentFace.t.toUpperCase()))
+                        color: isListeningBlue ? colListeningBlueSoft : (isOrangeMode ? colSignalOrange : colActiveGlyph)
+                        font.pixelSize: 10
+                        font.bold: true
+                        font.family: "Cascadia Mono"
                     }
                 }
             }
 
-            // -------------------------------------------------------------
-            // Text Content
-            // -------------------------------------------------------------
-            // Idle text: "✦ Aster" (or "✦ Aster • ASSIST")
-            Text {
-                visible: rootOverlay.isIdle
-                anchors.verticalCenter: parent.verticalCenter
-                text: assistModeActive ? "✦ Aster • ASSIST" : "✦ Aster"
-                color: colTextWhite
-                font.pixelSize: 11
-                font.bold: true
+            // -----------------------------------------------------------------
+            // EXPANDED DROPDOWN SHELF: Hairline Divider + Typewriter Caption + Shelf
+            // -----------------------------------------------------------------
+            Rectangle {
+                visible: isExpanded
+                width: parent.width
+                height: 1
+                color: isListeningBlue ? "#663B82F6" : (isOrangeMode ? "#66FF5A1F" : colCoalBorder)
             }
 
-            // Active text row (statusText + optional subText)
-            Row {
-                visible: !rootOverlay.isIdle
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
+            Column {
+                id: dropdownColumn
+                visible: isExpanded
+                width: parent.width
+                spacing: 4
 
                 Text {
                     id: primaryLabel
-                    text: statusText !== "" ? statusText : islandState.toUpperCase()
-                    color: colTextWhite
-                    font.pixelSize: 12
+                    width: parent.width - 12
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 5
+                    elide: Text.ElideRight
+                    text: dynamicIsland.expandedTitle + ((isTypingActive && cursorBlinkOn) ? "_" : "")
+                    color: colActiveGlyph
+                    font.pixelSize: 13
                     font.bold: true
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Rectangle {
-                    visible: subText !== ""
-                    width: 3; height: 3; radius: 1.5
-                    color: colElectricBlue
-                    anchors.verticalCenter: parent.verticalCenter
+                    font.family: "Cascadia Mono"
                 }
 
                 Text {
-                    visible: subText !== ""
-                    text: subText
-                    color: colTextMuted
-                    font.pixelSize: 11
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
-
-            // -------------------------------------------------------------
-            // Assist Mode Badge (Shown on right side when assistModeActive is true)
-            // -------------------------------------------------------------
-            Rectangle {
-                visible: !rootOverlay.isIdle && assistModeActive
-                anchors.verticalCenter: parent.verticalCenter
-                height: 18
-                width: badgeText.implicitWidth + 12
-                radius: 9
-                color: "#3300F0FF"
-                border.color: colNeonCyan
-                border.width: 1.0
-
-                Text {
-                    id: badgeText
-                    anchors.centerIn: parent
-                    text: "ASSIST"
-                    color: colNeonCyan
-                    font.pixelSize: 9
-                    font.bold: true
+                    id: subTextLabel
+                    visible: dynamicIsland.expandedSubtitle !== ""
+                    width: parent.width - 12
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    horizontalAlignment: Text.AlignHCenter
+                    text: dynamicIsland.expandedSubtitle
+                    color: isListeningBlue ? colListeningBlueSoft : (isOrangeMode ? colSignalOrange : colTextMuted)
+                    font.pixelSize: 10
+                    font.family: "Cascadia Mono"
+                    elide: Text.ElideRight
                 }
             }
         }

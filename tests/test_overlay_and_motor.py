@@ -1521,4 +1521,368 @@ class TestAssistModeLoopEliminationAndDesktopIsolationRegression:
         assert (icon["rect"][3] - icon["rect"][1]) == 46
 
 
+# ============================================================================
+# 6. OPENCHARM LIVELY NOTCH DROP-DOWN & COAL PALETTE TESTS
+# ============================================================================
+
+class TestOpenCharmDynamicIsland:
+    """Verify OpenCharm 22 moods, Coal/True-Black palette, state->mood mapping,
+    Ghost Cursor eye-tracking, and QML notch dropdown expansion."""
+
+    def test_opencharm_22_moods_and_state_mappings_present(self):
+        import tools.overlay as overlay
+
+        assert len(overlay.OPENCHARM_FACES) == 22
+        expected_moods = {
+            "neutral", "happy", "joy", "cute", "wink", "loved",
+            "listening", "thinking", "focused", "curious", "confused",
+            "surprised", "doubtful", "unamused", "strain", "sad",
+            "oops", "dizzy", "sleepy", "learned", "money", "ask",
+        }
+        assert set(overlay.OPENCHARM_FACES.keys()) == expected_moods
+        assert overlay.OPENCHARM_COLORS["coal"]["c"] == "#2B2C30"
+        assert overlay.OPENCHARM_COLORS["coal"]["g"] == "#F4F3EE"
+        assert overlay.OPENCHARM_SIGNAL_ORANGE == "#FF5A1F"
+
+        for state, face_id in overlay.STATE_TO_FACE.items():
+            assert face_id in overlay.OPENCHARM_FACES, f"State {state!r} points to unknown face {face_id!r}"
+
+    def test_overlay_state_controllers_and_mood_resolution(self):
+        import tools.overlay as overlay
+
+        overlay.set_charm_color("coal")
+        assert overlay.get_overlay_state()["charm_color"] == "coal"
+
+        # Auto-resolve mood from state
+        overlay.set_island_state("thinking", "Analyzing...", "Qwen")
+        st = overlay.get_overlay_state()
+        assert st["island_state"] == "thinking"
+        assert st["charm_mood"] == "thinking"
+
+        # Explicit mood override
+        overlay.set_island_state("stuck", "Retrying...", mood="strain")
+        assert overlay.get_overlay_state()["charm_mood"] == "strain"
+
+        # Direct mood setter, voice level clamping, and notch shelf
+        overlay.set_charm_mood("wink", "Noted", "Memory saved")
+        assert overlay.get_overlay_state()["charm_mood"] == "wink"
+
+        overlay.set_voice_level(1.8)
+        assert overlay.get_overlay_state()["voice_level"] == 1.0
+        overlay.set_voice_level(-0.5)
+        assert overlay.get_overlay_state()["voice_level"] == 0.0
+
+        overlay.set_notch_shelf("Drop files here")
+        assert overlay.get_overlay_state()["notch_shelf"] == "Drop files here"
+        overlay.set_notch_shelf("")
+        assert overlay.get_overlay_state()["notch_shelf"] == ""
+
+    def test_qml_opencharm_notch_expansion_signals_and_eye_tracking(self):
+        """Instantiate overlay.qml with live OverlayBridge and test OpenCharm signals,
+        notch dropdown expansion on assist/hover, Signal Orange ring, and Ghost Cursor eye-tracking."""
+        from PySide6.QtCore import QObject, Signal, QUrl
+        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtQml import QQmlApplicationEngine
+
+        app = QGuiApplication.instance() or QGuiApplication([])
+        qml_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "tools",
+            "overlay.qml",
+        )
+
+        class CharmBridge(QObject):
+            sigIslandState = Signal(str, str, str, float)
+            sigAssistBadge = Signal(bool)
+            sigGhostMove = Signal(int, int, str, int, bool)
+            sigGhostHide = Signal()
+            sigShowHighlights = Signal(list, float, bool)
+            sigClearHighlights = Signal()
+            sigPulse = Signal(int, int, str)
+            sigCharmMood = Signal(str)
+            sigCharmColor = Signal(str)
+            sigVoiceLevel = Signal(float)
+            sigSquish = Signal()
+            sigMouseNotch = Signal(bool, int, int)
+            sigNotchShelf = Signal(str)
+
+        bridge = CharmBridge()
+        engine = QQmlApplicationEngine()
+        engine.rootContext().setContextProperty("overlayBridge", bridge)
+        engine.load(QUrl.fromLocalFile(qml_path))
+
+        root = engine.rootObjects()[0]
+        assert root is not None
+        root.setProperty("width", 1920)
+        root.setProperty("height", 1080)
+
+        # Default Coal identity and 1.35x compact idle pill (132x46)
+        from PySide6.QtQuick import QQuickItem
+        assert root.property("charmColorId") == "coal"
+        assert root.property("charmMood") == "neutral"
+        assert root.property("isExpanded") is False
+        assert root.property("isOrangeMode") is False
+        island_pill = next(
+            (
+                item
+                for item in root.findChildren(QQuickItem)
+                if int(round(item.width())) == 132 and int(round(item.height())) == 46
+            ),
+            None,
+        )
+        assert island_pill is not None, "Dynamic Island idle pill must be 1.35x scale (132x46)"
+
+        # Hovering mouse near top notch expands the dropdown while remaining idle
+        bridge.sigMouseNotch.emit(True, 980, 18)
+        app.processEvents()
+        assert root.property("mouseNearNotch") is True
+        assert root.property("isExpanded") is True
+
+        bridge.sigMouseNotch.emit(False, 980, 500)
+        app.processEvents()
+        assert root.property("isExpanded") is False
+
+        # Working states ('thinking', 'locating', 'acting') stay MINIMIZED with expressive eyes
+        for work_state, expected_mood in [
+            ("thinking", "thinking"),
+            ("locating", "curious"),
+            ("acting", "focused"),
+        ]:
+            bridge.sigIslandState.emit(work_state, f"Working ({work_state})...", "Detail", 0.0)
+            app.processEvents()
+            assert root.property("charmMood") == expected_mood
+            assert root.property("isExpanded") is False
+
+        # Hovering over a working state expands it on demand to show details
+        bridge.sigMouseNotch.emit(True, 975, 16)
+        app.processEvents()
+        assert root.property("isExpanded") is True
+        bridge.sigMouseNotch.emit(False, 975, 450)
+        app.processEvents()
+        assert root.property("isExpanded") is False
+
+        # Assist Mode keeps notch MINIMIZED when idle AND while pointing, with Signal Orange
+        bridge.sigAssistBadge.emit(True)
+        bridge.sigIslandState.emit("assist", "Pointing to Stremio", "Assist Mode", 0.0)
+        app.processEvents()
+        assert root.property("assistModeActive") is True
+        assert root.property("isExpanded") is False
+        assert root.property("charmMood") == "ask"
+        assert root.property("isAskRing") is True
+        assert root.property("isOrangeMode") is True
+
+        # Listening state turns ONLY the outer border Blue while leaving the black body (#000000) and eyes (#f4f3ee) intact
+        import time
+        from PySide6.QtQml import QQmlProperty
+        bridge.sigIslandState.emit("listening", "Listening...", "Release '`' when done", 0.0)
+        deadline = time.monotonic() + 0.35
+        while time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        assert root.property("isListeningBlue") is True
+        assert root.property("isOrangeMode") is False
+        assert root.property("isExpanded") is False
+        assert root.property("charmMood") == "listening"
+        assert island_pill.property("color").name().lower() == "#000000"
+        assert QQmlProperty.read(island_pill, "border.color").name().lower() == "#3b82f6"
+        eye_items = [
+            item for item in island_pill.findChildren(QQuickItem)
+            if item.property("text") in ("O", "o", "−") and item.property("font") is not None
+        ]
+        assert eye_items, "Expected eye glyph items inside Dynamic Island"
+        assert all(e.property("color").name().lower() == "#f4f3ee" for e in eye_items)
+
+        # Live streaming transcription updates typedStatusText monotonically word-for-word without restarting typewriter
+        for chunk in ("Hey,", "Hey, buddy.", "Hey, buddy. So today"):
+            bridge.sigIslandState.emit("listening", chunk, "Release '`' when done", 0.0)
+            app.processEvents()
+            assert root.property("typedStatusText") == chunk
+            assert root.property("typeCharIndex") == len(chunk)
+
+        # Finished response in 'done' state expands the notch with 'joy' mood (and restores Orange in Assist Mode)
+        bridge.sigIslandState.emit("done", "Opened Stremio and queued your show.", "Assist Mode", 5.0)
+        app.processEvents()
+        assert root.property("isListeningBlue") is False
+        assert root.property("isExpanded") is True
+        assert root.property("charmMood") == "joy"
+        assert root.property("isOrangeMode") is True
+
+        # Ghost Cursor eye-tracking pulls gaze vector toward cursor (x=1800 -> positive lookTargetX, y=900 -> positive lookTargetY)
+        bridge.sigGhostMove.emit(1800, 900, "Stremio", 300, True)
+        app.processEvents()
+        assert root.property("lookTargetX") > 0.8
+        assert root.property("lookTargetY") > 0.8
+
+        # Voice swell & custom mood switch
+        bridge.sigCharmMood.emit("listening")
+        bridge.sigVoiceLevel.emit(0.75)
+        app.processEvents()
+        assert root.property("charmMood") == "listening"
+        assert root.property("voiceLevel") == pytest.approx(0.75)
+        bridge.sigAssistBadge.emit(False)
+
+    def test_brain_friendly_overlay_label_returns_opencharm_moods(self):
+        import core.brain as brain
+        import config
+
+        orig = config.ASSIST_MODE
+        try:
+            config.ASSIST_MODE = False
+            assert brain._friendly_tool_overlay_label("look_at_screen", {})[2] == "curious"
+            assert brain._friendly_tool_overlay_label("smart_click", {"goal": "Play"})[2] == "focused"
+            assert brain._friendly_tool_overlay_label("save_personal_fact", {})[2] == "wink"
+            config.ASSIST_MODE = True
+            assert brain._friendly_tool_overlay_label("smart_click", {"goal": "Play"})[2] == "ask"
+        finally:
+            config.ASSIST_MODE = orig
+
+    def test_format_response_for_notch_and_set_assist_mode_minimized(self, monkeypatch):
+        import core.brain as brain
+        import tools.overlay as overlay
+        import config
+
+        # 1. Markdown cleanup + word-boundary truncation + dynamic hold duration
+        assert brain._format_response_for_notch("") == ("", 0.0)
+        cleaned, hold = brain._format_response_for_notch(
+            "**Done!** Opened `Chrome` and navigated to [YouTube](https://youtube.com)."
+        )
+        assert cleaned == "Done! Opened Chrome and navigated to YouTube."
+        assert 4.0 <= hold <= 10.0
+
+        long_text = "word " * 100
+        shortened, long_hold = brain._format_response_for_notch(long_text, max_chars=80)
+        assert len(shortened) <= 80
+        assert shortened.endswith("...")
+        assert long_hold >= 4.0
+
+        # Essay / bulleted response is capped at 1-2 sentences for the Dynamic Island
+        essay = (
+            "Here is what I found on your screen:\n"
+            "- 1. First item in the list.\n"
+            "- 2. Second item should still fit? No wait.\n"
+            "Third sentence definitely gets cut."
+        )
+        concise, concise_hold = brain._format_response_for_notch(essay, max_chars=160, max_sentences=2)
+        assert concise == "Here is what I found on your screen. First item in the list."
+        assert "Third sentence" not in concise
+        assert concise_hold >= 4.0
+
+        # 2. set_assist_mode(True) keeps notch minimized ('idle') with badge True
+        orig_assist = config.ASSIST_MODE
+        orig_state = overlay.get_overlay_state()
+        try:
+            brain.set_assist_mode(True)
+            st = overlay.get_overlay_state()
+            assert st["assist_mode"] is True
+            assert st["island_state"] == "idle"
+            assert st["island_text"] == ""
+            assert st["charm_mood"] == "happy"
+
+            brain.set_assist_mode(False)
+            st2 = overlay.get_overlay_state()
+            assert st2["assist_mode"] is False
+            assert st2["island_state"] == "idle"
+            assert st2["charm_mood"] == "neutral"
+        finally:
+            config.ASSIST_MODE = orig_assist
+            overlay.set_assist_mode_badge(orig_state["assist_mode"])
+            overlay.set_island_state(
+                orig_state["island_state"],
+                orig_state["island_text"],
+                orig_state["island_subtext"],
+                mood=orig_state["charm_mood"],
+            )
+
+    def test_process_user_input_displays_final_response_in_notch(self, monkeypatch):
+        import core.brain as brain
+        import tools.overlay as overlay
+        import config
+
+        orig_assist = config.ASSIST_MODE
+        orig_history = list(brain.messages)
+        orig_turn_count = brain._turn_count
+        orig_state = overlay.get_overlay_state()
+        monkeypatch.setattr(brain, "publish_sentiment", lambda *a, **kw: None)
+        monkeypatch.setattr(brain, "evaluate_and_memorize", lambda *a, **kw: None)
+        monkeypatch.setattr(brain, "purge_media_cache", lambda *a, **kw: None)
+        monkeypatch.setattr(brain, "log_raw_turn", lambda *a, **kw: None)
+        monkeypatch.setattr(
+            brain,
+            "_execute_llm_completion",
+            lambda **kwargs: {"content": "**All done, Boss.** Played your Liked Songs on Spotify."},
+        )
+        try:
+            config.ASSIST_MODE = False
+            reply = brain.process_user_input("what did you just do?")
+            assert "All done, Boss." in reply
+            st = overlay.get_overlay_state()
+            assert st["island_state"] == "done"
+            assert st["charm_mood"] == "joy"
+            assert st["island_text"] == "All done, Boss. Played your Liked Songs on Spotify."
+        finally:
+            config.ASSIST_MODE = orig_assist
+            brain.messages[:] = orig_history
+            brain._turn_count = orig_turn_count
+            overlay.set_assist_mode_badge(orig_state["assist_mode"])
+            overlay.set_island_state(
+                orig_state["island_state"],
+                orig_state["island_text"],
+                orig_state["island_subtext"],
+                mood=orig_state["charm_mood"],
+            )
+
+    def test_find_command_clears_locating_and_capture_visibility_config(self, monkeypatch):
+        import config
+        import main
+        import tools.assist as assist
+        import tools.overlay as overlay
+        import tools.vision as vision
+
+        # 1. Capture visibility resolution in config.py
+        assert config._resolve_overlay_visible_in_capture(False, True) is False
+        assert config._resolve_overlay_visible_in_capture(None, None) is False
+        assert config._resolve_overlay_visible_in_capture(True, True) is True
+        assert config._resolve_overlay_visible_in_capture(False, False) is True
+        assert config._resolve_overlay_visible_in_capture(None, False) is True
+
+        # 2. /find transitions cleanly out of 'locating' on both match and miss
+        recorded_states: list[tuple[str, float]] = []
+        orig_set_island = overlay.set_island_state
+
+        def _capture_state(state, text="", subtext="", auto_idle_sec=0.0, mood=""):
+            recorded_states.append((state, float(auto_idle_sec)))
+            return orig_set_island(state, text=text, subtext=subtext, auto_idle_sec=auto_idle_sec, mood=mood)
+
+        orig_state = overlay.get_overlay_state()
+        monkeypatch.setattr(overlay, "set_island_state", _capture_state)
+        monkeypatch.setattr(assist, "highlight_regions", lambda boxes, duration=6.0: None)
+        try:
+            # Miss branch
+            monkeypatch.setattr(vision, "locate_ui_elements_boxed", lambda goal: [])
+            miss_reply = main._execute_find_command("Missing Button")
+            assert "Could not find" in miss_reply
+            assert recorded_states[-1][0] == "failed"
+            assert recorded_states[-1][1] > 0
+
+            # Hit branch
+            monkeypatch.setattr(
+                vision,
+                "locate_ui_elements_boxed",
+                lambda goal: [{"box": (10, 20, 40, 20), "score": 0.95, "text": "Steam", "type": "Button", "source": "qwen-vision"}],
+            )
+            hit_reply = main._execute_find_command("Steam")
+            assert "Highlighting 1 match(es)" in hit_reply
+            assert recorded_states[-1][0] == "assist"
+            assert recorded_states[-1][1] >= 6.0
+        finally:
+            overlay.set_island_state(
+                orig_state["island_state"],
+                orig_state["island_text"],
+                orig_state["island_subtext"],
+                mood=orig_state["charm_mood"],
+            )
+
+
+
+
 

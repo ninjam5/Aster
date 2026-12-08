@@ -634,19 +634,32 @@ def _qwen_vision_locate(goal: str, b64_img: str | None = None) -> dict | None:
                 {"type": "text", "text": prompt},
             ],
         }
-        messages = []
-        brain_msgs = getattr(_brain, "messages", None)
-        if isinstance(brain_msgs, list) and brain_msgs and isinstance(brain_msgs[0], dict) and brain_msgs[0].get("role") == "system":
-            messages.append(brain_msgs[0])
-        messages.append(user_msg)
+        if getattr(config, "SLIM_VISION_LOCATE", False):
+            # Standalone one-shot: no persona, no tool schemas, thinking off —
+            # a ~1.3k-token prompt read from scratch. Meant for an engine that
+            # parks the displaced main conversation (PolyStrata
+            # --conversation-cache-mib); the main chat is then restored whole
+            # instead of being re-read from a checkpoint.
+            resp = _brain._execute_llm_completion(
+                messages=[user_msg],
+                temperature=0.1,
+                n_predict=200,
+                enable_thinking=False,
+            )
+        else:
+            messages = []
+            brain_msgs = getattr(_brain, "messages", None)
+            if isinstance(brain_msgs, list) and brain_msgs and isinstance(brain_msgs[0], dict) and brain_msgs[0].get("role") == "system":
+                messages.append(brain_msgs[0])
+            messages.append(user_msg)
 
-        resp = _brain._execute_llm_completion(
-            messages=messages,
-            tools=getattr(_brain, "ADMIN_TOOLS", None),
-            temperature=0.1,
-            n_predict=1500,
-            enable_thinking=False,
-        )
+            resp = _brain._execute_llm_completion(
+                messages=messages,
+                tools=getattr(_brain, "ADMIN_TOOLS", None),
+                temperature=0.1,
+                n_predict=1500,
+                enable_thinking=False,
+            )
 
         raw = (resp.get("content") or "").strip()
         if not raw:
@@ -908,7 +921,7 @@ def locate_ui_element_ex(goal: str) -> dict | None:
     """
     try:
         from tools import overlay as _overlay
-        _overlay.set_island_state("locating", f"Locating '{goal[:34]}'...")
+        _overlay.set_island_state("locating", f"Locating '{goal[:34]}'...", auto_idle_sec=12.0)
     except Exception:
         pass
 
@@ -969,7 +982,7 @@ def locate_ui_elements_boxed(goal: str, threshold: float = 0.5) -> list[dict]:
     """
     try:
         from tools import overlay as _overlay
-        _overlay.set_island_state("locating", f"Locating '{goal[:34]}'...")
+        _overlay.set_island_state("locating", f"Locating '{goal[:34]}'...", auto_idle_sec=12.0)
     except Exception:
         pass
 

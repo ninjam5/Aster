@@ -239,6 +239,10 @@ DEEPGRAM_TTS_MODEL = str(_cfg("voice", "deepgram_tts_model", default="flux-colin
 # Resolved providers — the ONLY values webrtc_bridge should read.
 STT_PROVIDER = _resolve_voice_provider(VOICE_STT_PROVIDER, DEEPGRAM_API_KEY)
 TTS_PROVIDER = _resolve_voice_provider(VOICE_TTS_PROVIDER, DEEPGRAM_API_KEY)
+PUSH_TO_TALK_ENABLED = _is_enabled(_cfg("voice", "push_to_talk_enabled", default=True), default=True)
+PUSH_TO_TALK_KEY = str(_cfg("voice", "push_to_talk_key", default="`") or "`").strip() or "`"
+PUSH_TO_TALK_STT_MODEL = str(_cfg("voice", "push_to_talk_stt_model", default="nova-3") or "nova-3").strip() or "nova-3"
+PUSH_TO_TALK_TTS_ENABLED = _is_enabled(_cfg("voice", "push_to_talk_tts_enabled", default=True), default=True)
 if not DEEPGRAM_AVAILABLE and "deepgram" in (VOICE_STT_PROVIDER, VOICE_TTS_PROVIDER):
     print(
         "[Aster Voice] WARNING: voice provider set to 'deepgram' but no "
@@ -313,6 +317,42 @@ STRUCTURED_TOOL_RESULTS = bool(_cfg("runtime", "structured_tool_results", defaul
 # preserves them). The triggering turn pays a one-time summarization delay.
 AUTO_COMPACT_ENABLED   = bool(_cfg("runtime", "auto_compact", default=True))
 AUTO_COMPACT_THRESHOLD = float(_cfg("runtime", "auto_compact_threshold", default=0.75))
+
+# KV-prefix cache protection (Qwen4 template, 2026-12-08). The Qwen4 chat
+# template writes "Reasoning effort is set to <level>." as the FIRST line of
+# the prompt, ahead of the ~12k-token tool block. A side call that shares the
+# main prefix (messages[0] + tools=ADMIN_TOOLS) but passes enable_thinking=False
+# renders "off" there while the main loop renders the server default — the two
+# prompts fork at ~token 8 and the engine re-reads the whole prefix on every
+# switch (measured: 11 s per locate call + 12-20 s on the next main round).
+# True = such calls inherit the server's default effort so the prefix stays
+# byte-identical. False = send enable_thinking=False as before (rollback; right
+# for engines/templates that place the effort at the end of the prompt).
+KV_PREFIX_SAFE_EFFORT = bool(_cfg("runtime", "kv_prefix_safe_effort", default=True))
+
+# In-turn screenshot tombstoning (_prune_in_turn_screenshots). Rewriting an
+# earlier message forks the cached prompt at that message, so the engine rolls
+# back to a checkpoint before it and re-reads everything after (measured 3.7k
+# tokens / 7.7 s). PolyStrata caches encoded images by hash, so older
+# screenshots cost only their tokens. False (default) = keep them until the
+# end-of-turn purge_media_cache(); True = the old tombstone-every-round path.
+PRUNE_IN_TURN_SCREENSHOTS = bool(_cfg("runtime", "prune_in_turn_screenshots", default=False))
+
+# UIA descriptive-goal matcher (tools/locator_common.descriptive_match). After
+# the coverage scorer misses, accept a UIA element when the goal names it as one
+# phrase and it covers the goal's target words, and refuse when two separate
+# on-screen elements qualify. Measured 2026-12-08: the old scorer alone hit 0 of
+# 25 live attempts on Qwen4's long goals. False = coverage scorer only.
+UIA_DESCRIPTIVE_MATCH = bool(_cfg("automation", "uia_descriptive_match", default=True))
+
+# Slim vision-locate call: send the grounding request as a standalone one-shot
+# (screenshot + instruction only — no persona, no tool schemas, thinking off)
+# instead of a call that shares the main prompt prefix. Pairs with an engine
+# that parks the displaced main conversation (PolyStrata --conversation-cache-mib).
+# The environment variable is a benchmarking override.
+SLIM_VISION_LOCATE = bool(_cfg("vision", "slim_locate", default=False))
+if os.environ.get("ASTER_SLIM_LOCATE") in ("0", "1"):
+    SLIM_VISION_LOCATE = os.environ["ASTER_SLIM_LOCATE"] == "1"
 
 
 # Screenshot width cap (px) for images sent to the vision model; 0 = full resolution.
@@ -549,9 +589,16 @@ CONSOLE_LOGS_DIR           = str(_cfg("paths", "console_logs_dir", default=os.pa
 # ============================================================================
 # GEMINI FRONTIER MODEL — UI Playbook generation & self-healing
 # ============================================================================
+# Uses Google Cloud's Gemini Platform API (aiplatform.googleapis.com) by default
+# via google-genai Enterprise / Agent Platform API key (gemini.api_key in secrets.yaml).
+# Set automation.gemini_platform: false only to fall back to Google AI Studio
+# (generativelanguage.googleapis.com).
 GEMINI_API_KEY = str(_secret("gemini", "api_key", default="") or "").strip()
+GEMINI_PROJECT = str(_secret("gemini", "project", default="") or "").strip()
 GEMINI_AVAILABLE = bool(GEMINI_API_KEY)
-GEMINI_MODEL = str(_cfg("automation", "gemini_model", default="gemini-3.8-flash") or "gemini-3.8-flash").strip()
+GEMINI_MODEL = str(_cfg("automation", "gemini_model", default="gemini-4-hydrogen") or "gemini-4-hydrogen").strip()
+GEMINI_LOCATION = str(_cfg("automation", "gemini_location", default="global") or "global").strip() or "global"
+GEMINI_USE_PLATFORM = _is_enabled(_cfg("automation", "gemini_platform", default=True), default=True)
 
 # ============================================================================
 # GOOGLE (GMAIL + CALENDAR) — tiered account access
@@ -606,9 +653,23 @@ ASSIST_MODE = _is_enabled(_cfg("overlay", "assist_mode", default=False), default
 OVERLAY_TOP_ISLAND = _is_enabled(_cfg("overlay", "top_island", default=True), default=True)
 OVERLAY_IDLE_HIDE = _is_enabled(_cfg("overlay", "idle_auto_hide", default=False), default=False)
 OVERLAY_IDLE_HIDE_SECONDS = float(_cfg("overlay", "idle_hide_seconds", default=15.0))
+def _resolve_overlay_visible_in_capture(visible_raw, exclude_raw) -> bool:
+    """Resolve whether overlay should be visible in screenshots/screen recordings."""
+    if visible_raw is not None and _is_enabled(visible_raw, default=False):
+        return True
+    if exclude_raw is not None and not _is_enabled(exclude_raw, default=True):
+        return True
+    return False
+
+
 OVERLAY_GHOST_CURSOR = _is_enabled(_cfg("overlay", "ghost_cursor", default=True), default=True)
-OVERLAY_EXCLUDE_CAPTURE = _is_enabled(_cfg("overlay", "exclude_from_capture", default=True), default=True)
+OVERLAY_VISIBLE_IN_CAPTURE = _resolve_overlay_visible_in_capture(
+    _cfg("overlay", "visible_in_capture", default=None),
+    _cfg("overlay", "exclude_from_capture", default=None),
+)
+OVERLAY_EXCLUDE_CAPTURE = not OVERLAY_VISIBLE_IN_CAPTURE
 OVERLAY_ACCENT_COLOR = str(_cfg("overlay", "accent_color", default="#00F0FF"))
+OVERLAY_CHARM_COLOR = str(_cfg("overlay", "charm_color", default="coal")).strip().lower() or "coal"
 SMOOTH_MOUSE_ENABLED = _is_enabled(_cfg("overlay", "smooth_mouse", default=True), default=True)
 SMOOTH_MOUSE_DURATION = float(_cfg("overlay", "smooth_mouse_duration", default=0.28))
 HUMAN_TYPING_ENABLED = _is_enabled(_cfg("overlay", "human_typing", default=True), default=True)

@@ -953,6 +953,7 @@ class LocalWebSocketVoiceBridge(ManualWebRTCBridge):
 
         async def _receive_ws_audio() -> None:
             wake_leftover = np.empty(0, dtype=np.int16)
+            _last_voice_lvl_ts = 0.0
             try:
                 while not self._stop_event.is_set() and not self._closed:
                     msg = await self._ws.receive()
@@ -975,6 +976,17 @@ class LocalWebSocketVoiceBridge(ManualWebRTCBridge):
                         if not self._awake and self._wake_detector is not None:
                             wake_leftover = self._process_wake_audio(frame, wake_leftover)
                         else:
+                            now_lvl_ts = time.monotonic()
+                            if now_lvl_ts - _last_voice_lvl_ts >= 0.08:
+                                _last_voice_lvl_ts = now_lvl_ts
+                                try:
+                                    pcm_arr = np.frombuffer(raw_bytes, dtype=np.int16)
+                                    rms = float(np.sqrt(np.mean(pcm_arr.astype(np.float32) ** 2))) / 8000.0
+                                    from tools import overlay as _overlay
+                                    if hasattr(_overlay, "set_voice_level"):
+                                        _overlay.set_voice_level(min(1.0, max(0.0, rms)))
+                                except Exception:
+                                    pass
                             recognize_stream.push_frame(frame)
                         continue
                     text_data = msg.get("text")
@@ -1060,6 +1072,8 @@ class LocalWebSocketVoiceBridge(ManualWebRTCBridge):
     async def _speak(self, text: str, response_epoch: int) -> None:
         try:
             from tools import overlay as _overlay
+            if hasattr(_overlay, "set_voice_level"):
+                _overlay.set_voice_level(0.0)
             _overlay.set_island_state("speaking", "Speaking...")
         except Exception:
             pass
@@ -1113,6 +1127,8 @@ class LocalWebSocketVoiceBridge(ManualWebRTCBridge):
         self._stop_event.set()
         try:
             from tools import overlay as _overlay
+            if hasattr(_overlay, "set_voice_level"):
+                _overlay.set_voice_level(0.0)
             _overlay.set_island_state("idle", "Aster", auto_idle_sec=3.5)
         except Exception:
             pass

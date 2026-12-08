@@ -3,7 +3,10 @@ import os
 import re
 import json
 import difflib
+import random
+import threading
 import time
+from collections import deque
 from typing import Optional, Any
 import requests
 import pyautogui
@@ -131,6 +134,12 @@ def _execute_llm_completion(messages: list[dict], temperature: float = None, n_p
         payload["tool_choice"] = "auto"
 
     extra_template_kwargs = dict(chat_template_kwargs or {})
+    # A prefix-sharing side call (tools passed) must render the same reasoning
+    # effort as the main loop, or the Qwen4 template forks the prompt at its
+    # first line and the whole KV prefix is re-read (config.KV_PREFIX_SAFE_EFFORT).
+    if (enable_thinking is False and tools is not None
+            and getattr(config, "KV_PREFIX_SAFE_EFFORT", True)):
+        enable_thinking = None
     if enable_thinking is not None:
         extra_template_kwargs["enable_thinking"] = enable_thinking
     if extra_template_kwargs:
@@ -1187,7 +1196,7 @@ ADMIN_TOOLS = [
             "description": (
                 "Clicks a UI element on screen. In Assist Mode (config.ASSIST_MODE is True), "
                 "smart_click automatically glides the Jarvis Cyan Ghost Cursor to the target and highlights "
-                "it on Mohamed's screen without touching the physical mouse or clicking. "
+                "it on the user's screen without touching the physical mouse or clicking. "
                 "Pass a natural language description of the element to click or point to. "
                 "Works on buttons, links, menu items, icons, input fields, and checkboxes. "
                 "Call smart_click directly when asked to click, open, point to, or interact with a known button, icon, or menu item — do NOT call look_at_screen first. "
@@ -1413,11 +1422,11 @@ ADMIN_TOOLS = [
             "description": (
                 "Assist Mode — visually point something out on screen. Highlights every on-screen "
                 "match for the requested item with neon cyan laser boxes and glides the Ghost Cursor "
-                "to the primary match on Mohamed's display. Use this whenever the user asks WHERE "
+                "to the primary match on the user's display. Use this whenever the user asks WHERE "
                 "something is or to locate/point to elements ('where is X', 'find X on my screen', "
                 "'point me to X', 'locate the X icons'). Does NOT physically click anything — "
                 "it renders immediately on screen. Never ask permission to highlight — invoke this "
-                "tool immediately and inform Mohamed where they are."
+                "tool immediately and inform the user where they are."
             ),
             "parameters": {
                 "type": "object",
@@ -1469,7 +1478,7 @@ ADMIN_TOOLS = [
                 "shortcuts, visual landmarks, layout, and traps to avoid) for any desktop application "
                 "or website (e.g. 'chrome', 'youtube', 'stremio', 'discord', 'steam', 'epic games', "
                 "'riot client', 'league of legends', or any unfamiliar app/site). "
-                "If the playbook or task is not cached locally, Aster automatically queries Gemini 3.8 Flash "
+                "If the playbook or task is not cached locally, Aster automatically queries Gemini 4 Hydrogen "
                 "to learn and save it. If a UI step failed because the app's UI changed or a popup blocked it, "
                 "pass `failed_step` to trigger multimodal self-healing."
             ),
@@ -1486,7 +1495,7 @@ ADMIN_TOOLS = [
                     },
                     "failed_step": {
                         "type": "string",
-                        "description": "Optional description of a UI step that just failed on screen — triggers multimodal self-healing via Gemini 3.8 Flash using a live screenshot."
+                        "description": "Optional description of a UI step that just failed on screen — triggers multimodal self-healing via Gemini 4 Hydrogen using a live screenshot."
                     }
                 },
                 "required": ["app_or_site"]
@@ -1896,45 +1905,172 @@ def _get_ui_guide(screen_description: str) -> str:
     return ""
 
 
-def _emit_overlay_state(state: str, text: str = "", subtext: str = "", auto_idle_sec: float = 0.0) -> None:
-    """Best-effort helper to update the Top Dynamic Island overlay state."""
+def _emit_overlay_state(state: str, text: str = "", subtext: str = "", auto_idle_sec: float = 0.0, mood: str = "") -> None:
+    """Best-effort helper to update the Top Dynamic Island overlay state and OpenCharm mood."""
     try:
         from tools import overlay as _overlay
         if hasattr(_overlay, "set_island_state"):
-            _overlay.set_island_state(state, text=text, subtext=subtext, auto_idle_sec=auto_idle_sec)
+            _overlay.set_island_state(state, text=text, subtext=subtext, auto_idle_sec=auto_idle_sec, mood=mood)
     except Exception:
         pass
 
 
-def _friendly_tool_overlay_label(tool_name: str, args: dict) -> tuple[str, str]:
-    """Map tool calls to crisp human-readable status texts for the Dynamic Island."""
+_recent_tool_acks: deque[str] = deque(maxlen=6)
+_recent_tool_acks_lock = threading.Lock()
+
+
+def _format_target_label(raw: Any, max_len: int = 26) -> str:
+    """Return a clean human-spoken target label (e.g. 'stremio' -> 'Stremio')."""
+    txt = re.sub(r"\s+", " ", str(raw or "").strip())
+    if not txt:
+        return ""
+    if txt.islower() and len(txt.split()) <= 3:
+        txt = " ".join(w.capitalize() for w in txt.split())
+    if len(txt) > max_len:
+        cut = txt[: max_len].rsplit(" ", 1)[0].strip()
+        txt = cut or txt[:max_len].strip()
+    return txt
+
+
+def _build_alive_tool_ack(tool_name: str, tool_args: dict | None = None, user_text: str = "") -> str:
+    """Build a lively, non-repeating pre-tool acknowledgment tailored to the active tool & target."""
+    args = tool_args or {}
+    assist_active = bool(getattr(config, "ASSIST_MODE", False))
+
+    if tool_name == "open_application":
+        app_label = _format_target_label(args.get("app_name") or "that app")
+        pool = [
+            f"Pulling {app_label} up for you now, Sir.",
+            f"Bringing {app_label} into view, Boss.",
+            f"Opening {app_label} right away, Sir.",
+            f"Let me grab {app_label} for you, Boss.",
+        ]
+    elif tool_name in ("look_at_screen", "zoom_and_read"):
+        pool = [
+            "Let me take a look at your screen, Sir.",
+            "Scanning your display right now, Boss.",
+            "Eyes on your screen — give me a moment, Sir.",
+            "Checking what's on your screen now, Boss.",
+        ]
+    elif tool_name == "highlight_on_screen" or (assist_active and tool_name in ("smart_click", "smart_type")):
+        pool = [
+            "Pointing that out on your screen now, Sir.",
+            "Highlighting that for you right away, Boss.",
+            "Let me mark that spot with the cursor, Sir.",
+            "Locking onto that for you now, Boss.",
+        ]
+    elif tool_name in ("smart_click", "click_at", "mouse_hover", "drag_and_drop"):
+        pool = [
+            "Clicking that for you now, Sir.",
+            "Taking care of that on screen right now, Boss.",
+            "Hitting that for you now, Sir.",
+            "On it, Boss — handling that click now.",
+        ]
+    elif tool_name in ("smart_type", "type_text"):
+        pool = [
+            "Typing that in for you now, Sir.",
+            "Entering that right away, Boss.",
+            "Putting that text in now, Sir.",
+        ]
+    elif tool_name in ("research", "browse_web"):
+        topic = _format_target_label(args.get("topic") or args.get("query") or "")
+        pool = [
+            f"Looking up {topic} right now, Sir." if topic and len(topic) <= 22 else "Pulling up the latest on that for you, Sir.",
+            "Checking the web on that right now, Boss.",
+            "Looking into that for you now, Sir.",
+        ]
+    elif tool_name == "send_discord_message":
+        pool = [
+            "Sending that message over now, Sir.",
+            "Passing that along on Discord, Boss.",
+        ]
+    else:
+        pool = [
+            "Taking care of that right now, Sir.",
+            "Getting right on that, Boss.",
+            "Handling that for you now, Sir.",
+        ]
+
+    with _recent_tool_acks_lock:
+        fresh = [p for p in pool if p not in _recent_tool_acks]
+        choice = random.choice(fresh if fresh else pool)
+        _recent_tool_acks.append(choice)
+    return choice
+
+
+def _format_response_for_notch(
+    text: str,
+    max_chars: int = 160,
+    max_sentences: int = 2,
+) -> tuple[str, float]:
+    """Format Aster's final reply to 1-2 crisp sentences for the Dynamic Island & compute hold time."""
+    raw = str(text or "").strip()
+    if not raw:
+        return "", 0.0
+    cleaned = re.sub(r"\[NATIVE_AUDIO_PAYLOAD:[^\]]+\]", "", raw)
+    cleaned = re.sub(r"```[\s\S]*?```", " [code] ", cleaned)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+
+    lines: list[str] = []
+    for line in cleaned.splitlines():
+        stripped = re.sub(r"^(?:\s*(?:[-•*]|\d+[.)]))+\s+", "", line).strip()
+        if not stripped:
+            continue
+        if stripped.endswith(":"):
+            stripped = stripped[:-1] + "."
+        lines.append(stripped)
+
+    cleaned = " ".join(lines) if lines else cleaned
+    cleaned = re.sub(r"[*_`~>#]+", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return "", 0.0
+
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    if max_sentences and max_sentences > 0 and len(sentences) > max_sentences:
+        cleaned = " ".join(sentences[:max_sentences]).strip()
+
+    if len(cleaned) > max_chars:
+        cut = cleaned[: max_chars - 3].rsplit(" ", 1)[0].strip()
+        cleaned = (cut if cut else cleaned[: max_chars - 3].strip()) + "..."
+    hold_sec = round(max(4.0, min(8.5, 3.5 + len(cleaned) * 0.03)), 2)
+    return cleaned, hold_sec
+
+
+def _friendly_tool_overlay_label(tool_name: str, args: dict) -> tuple[str, str, str]:
+    """Map tool calls to crisp human-readable status texts and OpenCharm moods for the Dynamic Island."""
     args = args or {}
     assist_active = getattr(config, "ASSIST_MODE", False)
     if tool_name == "open_application":
-        return ("acting", f"Opening {args.get('app_name', 'app')}...")
+        return ("acting", f"Opening {args.get('app_name', 'app')}...", "focused")
     if tool_name == "smart_click":
         prefix = "Pointing to" if assist_active else "Clicking"
-        return ("assist" if assist_active else "acting", f"{prefix} '{str(args.get('goal', ''))[:32]}'")
+        return ("assist" if assist_active else "acting", f"{prefix} '{str(args.get('goal', ''))[:32]}'", "ask" if assist_active else "focused")
     if tool_name == "smart_type":
         prefix = "Highlighting" if assist_active else "Typing in"
-        return ("assist" if assist_active else "acting", f"{prefix} '{str(args.get('goal', ''))[:28]}'")
+        return ("assist" if assist_active else "acting", f"{prefix} '{str(args.get('goal', ''))[:28]}'", "ask" if assist_active else "focused")
     if tool_name == "type_text":
-        return ("acting", f"Typing '{str(args.get('text', ''))[:25]}...'")
+        return ("acting", f"Typing '{str(args.get('text', ''))[:25]}...'", "focused")
     if tool_name == "press_key":
-        return ("acting", f"Pressing {str(args.get('key', '')).upper()}")
+        return ("acting", f"Pressing {str(args.get('key', '')).upper()}", "focused")
     if tool_name == "highlight_on_screen":
-        return ("assist", f"Highlighting '{str(args.get('goal', ''))[:30]}'")
+        return ("assist", f"Highlighting '{str(args.get('goal', ''))[:30]}'", "ask")
     if tool_name == "look_at_screen":
-        return ("locating", "Inspecting screen...")
+        return ("locating", "Inspecting screen...", "curious")
     if tool_name == "zoom_and_read":
-        return ("locating", f"Zooming into '{str(args.get('region', ''))[:28]}'")
+        return ("locating", f"Zooming into '{str(args.get('region', ''))[:28]}'", "curious")
     if tool_name in ("research", "browse_web"):
         query = args.get("topic") or args.get("query") or args.get("url") or ""
-        return ("thinking", f"Researching '{str(query)[:30]}'")
+        return ("thinking", f"Researching '{str(query)[:30]}'", "thinking")
+    if tool_name in ("save_personal_fact", "remember_pronoun"):
+        return ("noted", "Remembered that", "wink")
+    if tool_name == "get_ui_playbook":
+        target = args.get("app_or_site") or ""
+        return ("thinking", f"Checking playbook '{str(target)[:26]}'", "curious")
     if tool_name == "toggle_assist_mode":
         target_state = _as_bool(args.get("state", False))
-        return ("assist" if target_state else "idle", f"{'Enabling' if target_state else 'Disabling'} Assist Mode...")
-    return ("acting", f"Running {tool_name}...")
+        return ("assist" if target_state else "idle", f"{'Enabling' if target_state else 'Disabling'} Assist Mode...", "ask" if target_state else "neutral")
+    return ("acting", f"Running {tool_name}...", "focused")
 
 
 def set_assist_mode(state: bool) -> str:
@@ -1945,9 +2081,9 @@ def set_assist_mode(state: bool) -> str:
         from tools import overlay as _overlay
         _overlay.set_assist_mode_badge(state)
         if state:
-            _overlay.set_island_state("assist", "Assist Mode Active", "Point & Highlight Only", auto_idle_sec=3.5)
+            _overlay.set_island_state("idle", "", "", mood="happy")
         else:
-            _overlay.set_island_state("idle", "Drive Mode Active", auto_idle_sec=3.0)
+            _overlay.set_island_state("idle", "", "", mood="neutral")
             _overlay.clear_highlights()
     except Exception:
         pass
@@ -2412,6 +2548,7 @@ def _execute_tool_impl(tool_name, arguments):
             )
         fg_before = (get_foreground_window_title() or "").strip()
         if "aster_local" in fg_before.lower():
+            _emit_overlay_state("acting", "Action blocked", mood="unamused", auto_idle_sec=2.5)
             return tool_fail(
                 f"FAILED — BLOCKED — The active foreground window is currently {fg_before!r} "
                 f"(your own Telegram control chat). Typing here would send a message to yourself! "
@@ -2510,6 +2647,7 @@ def _execute_tool_impl(tool_name, arguments):
                 "then re-call with confirm_send=true.")
         fg_before = (get_foreground_window_title() or "").strip()
         if "aster_local" in fg_before.lower():
+            _emit_overlay_state("acting", "Action blocked", mood="unamused", auto_idle_sec=2.5)
             return tool_fail(
                 f"FAILED — BLOCKED — The active foreground window is currently {fg_before!r} "
                 f"(your own Telegram control chat). Typing here would send a message to yourself! "
@@ -2551,6 +2689,7 @@ def _execute_tool_impl(tool_name, arguments):
                 "win+shift+down", "windows+d", "windows+down", "windows+m",
             )
             if norm_key in _WINDOW_MANIP_KEYS or any(k in norm_key for k in ("win+d", "win+down", "alt+space", "win+m")):
+                _emit_overlay_state("assist", "Action blocked", "Assist Mode", auto_idle_sec=2.5, mood="unamused")
                 return (
                     "[Assist Mode] Physical window manipulation and key presses are disabled in Assist Mode. "
                     "Do NOT attempt to minimize windows or manipulate the OS. "
@@ -4251,14 +4390,20 @@ def process_user_input(user_text, status_callback=None):
             MAX_TOOL_ROUNDS = 15
             audio_payload_tag = ""
             final_response = ""
-            ack_phrases = {
-                "open_application": "Launching the app.",
-                "look_at_screen": "Capturing your screen.",
-                "send_discord_message": "Sending your message.",
+            callback_tools = {
+                "open_application",
+                "look_at_screen",
+                "zoom_and_read",
+                "highlight_on_screen",
+                "smart_click",
+                "smart_type",
+                "type_text",
+                "drag_and_drop",
+                "research",
+                "browse_web",
+                "send_discord_message",
             }
-            callback_tools = {"open_application", "look_at_screen", "send_discord_message"}
-            callback_once_tools = {"open_application"}
-            callback_once_emitted: set[str] = set()
+            status_ack_emitted = False
             discord_blocked_tools = {
                 "open_application",
                 "look_at_screen",
@@ -4321,6 +4466,11 @@ def process_user_input(user_text, status_callback=None):
                     # before the history invalidated the whole history prefix every
                     # turn. At the tail it is free.
                     eval_msgs.append({"role": "system", "content": _aware_block})
+                if status_callback is not None:
+                    eval_msgs.append({"role": "system", "content": (
+                        "[VOICE / DYNAMIC ISLAND MODE: Respond in 1 to 2 short, punchy spoken sentences maximum. "
+                        "Never output markdown bullet lists, numbered lists, or multi-paragraph explanations.]"
+                    )})
                 if _lg_block_count >= 1:
                     eval_msgs.append({"role": "system", "content": (
                         f"[CRITICAL: Search/tool budget reached for this turn. Do NOT call any more tools. "
@@ -4448,17 +4598,12 @@ def process_user_input(user_text, status_callback=None):
                             not _lg_blocked
                             and status_callback is not None
                             and tool_name in callback_tools
-                            and tool_name in ack_phrases
-                            and (
-                                tool_name not in callback_once_tools
-                                or tool_name not in callback_once_emitted
-                            )
+                            and not status_ack_emitted
                         )
                         if should_emit_status:
                             try:
-                                status_callback(ack_phrases[tool_name])
-                                if tool_name in callback_once_tools:
-                                    callback_once_emitted.add(tool_name)
+                                status_callback(_build_alive_tool_ack(tool_name, tool_arguments, user_text))
+                                status_ack_emitted = True
                             except Exception:
                                 pass
 
@@ -4474,12 +4619,14 @@ def process_user_input(user_text, status_callback=None):
                             tool_result = _lg_verdict.message
                             _tool_ok = True  # a guard block is not a tool failure
                             _lg_block_count += 1
+                            _emit_overlay_state("stuck", "Rethinking approach...", mood="strain")
                         else:
                             publish_terminal(
                                 f"[SYS] Executing {tool_name} {_stream_preview(args_preview, max_len=140)}"
                             )
                             publish_sentiment("working")
-                            _emit_overlay_state(*_friendly_tool_overlay_label(tool_name, tool_arguments))
+                            _ov_state, _ov_text, _ov_mood = _friendly_tool_overlay_label(tool_name, tool_arguments)
+                            _emit_overlay_state(_ov_state, _ov_text, mood=_ov_mood)
                             tools_executed = True
                             if tool_name in ("research", "browse_web"):
                                 research_executed = True
@@ -4664,8 +4811,10 @@ def process_user_input(user_text, status_callback=None):
                             _ex_res = _ex_lg.message
                             _ex_ok = True
                             _lg_block_count += 1
+                            _emit_overlay_state("stuck", "Rethinking approach...", mood="strain")
                         else:
-                            _emit_overlay_state(*_friendly_tool_overlay_label(_ex_name, _ex_args))
+                            _ov_state, _ov_text, _ov_mood = _friendly_tool_overlay_label(_ex_name, _ex_args)
+                            _emit_overlay_state(_ov_state, _ov_text, mood=_ov_mood)
                             tools_executed = True
                             if _ex_name in ("research", "browse_web"):
                                 research_executed = True
@@ -4731,7 +4880,8 @@ def process_user_input(user_text, status_callback=None):
                             })
 
                     if pending_ui_screenshot is not None:
-                        _prune_in_turn_screenshots(messages)
+                        if getattr(config, "PRUNE_IN_TURN_SCREENSHOTS", False):
+                            _prune_in_turn_screenshots(messages)
                         _final_reminder = (
                             f'\n[TASK REMINDER: Your original goal is "{user_text}". '
                             f"Examine the screenshot: if ALL steps are complete, confirm to the user in one sentence and STOP. "
@@ -4965,10 +5115,17 @@ def process_user_input(user_text, status_callback=None):
             final_response = f"Error: {e}"
             _turn_outcome = "error"
         finally:
-            if getattr(config, "ASSIST_MODE", False):
-                _emit_overlay_state("assist", "✦ Aster • ASSIST", "Assist Mode Active")
+            if _turn_outcome == "error":
+                _emit_overlay_state("failed", "Something broke", auto_idle_sec=3.0, mood="oops")
             else:
-                _emit_overlay_state("idle", "Aster")
+                _notch_txt, _hold_s = _format_response_for_notch(locals().get("final_response", ""))
+                if _notch_txt:
+                    _sub = "Assist Mode" if getattr(config, "ASSIST_MODE", False) else ""
+                    _emit_overlay_state("done", _notch_txt, _sub, auto_idle_sec=_hold_s, mood="joy")
+                elif getattr(config, "ASSIST_MODE", False):
+                    _emit_overlay_state("idle", "", "", mood="happy")
+                else:
+                    _emit_overlay_state("done", "Done", auto_idle_sec=1.8, mood="joy")
             awareness.release_brain()
             awareness.mark_observations_surfaced()
             try:
