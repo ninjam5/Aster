@@ -58,6 +58,8 @@ runtime:
   # ── KV prompt-cache protection (Qwen4) ──
   kv_prefix_safe_effort: true        # vision/locator side calls inherit the server's reasoning effort so they share the main prompt prefix; false = send enable_thinking=false (forks the Qwen4 prompt at its first line → full re-read per call)
   prune_in_turn_screenshots: false   # true = tombstone older screenshots every round (forks the cached prompt mid-turn); false = keep them until the end-of-turn purge
+  prune_on_displacement: true        # when a separate vision call has already displaced the live conversation, archive the turn's older screenshots (newest kept) before the re-read — pruning at that moment costs nothing extra
+  inline_vision: true                # the model clicks from the screenshot it already has (smart_click/smart_type `point`, zoom_and_read `box`) and look_at_screen attaches the image to the main chat instead of a separate vision call; a point is only used if the screen is unchanged since that screenshot. false = previous behaviour (side calls)
   debug: false                       # when true, mirror all terminal stdout/stderr to date-stamped files in Aster_Vault/console-logs/
 
 voice:
