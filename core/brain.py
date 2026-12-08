@@ -32,6 +32,7 @@ from tools.vision import (
     capture_webcam_base64, capture_screen_base64, save_image_to_cold_storage,
     re_examine_image, locate_ui_element, locate_ui_element_ex, locate_ui_elements_boxed,
     verify_action_result, invalidate_screen_cache, capture_screen_small_gray, screens_differ,
+    zoom_crop_b64,
     hover_ui_element, drag_and_drop_ui_elements, click_at_coordinates, zoom_and_read_region,
 )
 from tools.uia import get_foreground_window_title, focused_control_type, EDITABLE_CONTROL_TYPES
@@ -99,7 +100,13 @@ def _strip_think_tags(text: str) -> str:
 _LLM_SESSION = requests.Session()
 
 
-def _execute_llm_completion(messages: list[dict], temperature: float = None, n_predict: int = 1000, top_p: float = None, top_k: int = None, tools: list[dict] | None = None, enable_thinking: bool | None = None, chat_template_kwargs: dict | None = None) -> dict:
+# True once any completion OTHER than the admin main loop's has been sent since
+# the last main-loop request: the engine's single live conversation is no longer
+# the main one, so the next main round re-reads from the shared prefix regardless.
+_side_call_since_main = False
+
+
+def _execute_llm_completion(messages: list[dict], temperature: float = None, n_predict: int = 1000, top_p: float = None, top_k: int = None, tools: list[dict] | None = None, enable_thinking: bool | None = None, chat_template_kwargs: dict | None = None, main_conversation: bool = False) -> dict:
     """Sends messages in OpenAI chat format to PolyStrata /v1/chat/completions.
 
     Returns the full choices[0]["message"] dict (keys: role, content, tool_calls).
@@ -112,6 +119,8 @@ def _execute_llm_completion(messages: list[dict], temperature: float = None, n_p
     at call time (not import time). Callers that pass an explicit value (e.g.
     vision tasks using temperature=0.2) are unaffected.
     """
+    global _side_call_since_main
+    _side_call_since_main = not main_conversation
     if temperature is None:
         temperature = config.LLM_TEMPERATURE
     if top_p is None:
@@ -1214,6 +1223,15 @@ ADMIN_TOOLS = [
                         "type": "string",
                         "description": "Natural language description of what to click"
                     },
+                    "point": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": ("Optional [x, y] centre of the target as you see it in the MOST RECENT "
+                                        "screenshot in this conversation, on a 0-1000 grid (x left to right, y top to "
+                                        "bottom). Pass it whenever a screenshot from this turn is attached and the "
+                                        "target is visible in it: the click then needs no separate locate step. "
+                                        "Omit it when no screenshot is attached or you cannot see the target.")
+                    },
                     "clicks": {
                         "type": "integer",
                         "description": "Number of clicks: 1 for single click (default), 2 for double click (e.g. to open desktop shortcuts or files)."
@@ -1245,6 +1263,15 @@ ADMIN_TOOLS = [
                     "goal": {
                         "type": "string",
                         "description": "Natural language description of the text field to click (e.g., 'the search bar at the top', 'username input')"
+                    },
+                    "point": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": ("Optional [x, y] centre of the target as you see it in the MOST RECENT "
+                                        "screenshot in this conversation, on a 0-1000 grid (x left to right, y top to "
+                                        "bottom). Pass it whenever a screenshot from this turn is attached and the "
+                                        "target is visible in it: the click then needs no separate locate step. "
+                                        "Omit it when no screenshot is attached or you cannot see the target.")
                     },
                     "text": {
                         "type": "string",
@@ -1371,6 +1398,14 @@ ADMIN_TOOLS = [
                     "region": {
                         "type": "string",
                         "description": "Description of the specific area or element to inspect at full native resolution."
+                    },
+                    "box": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": ("Optional [x1, y1, x2, y2] of the region as you see it in the MOST RECENT "
+                                        "screenshot in this conversation, on a 0-1000 grid. Pass it whenever a "
+                                        "screenshot from this turn is attached: the crop is then returned to you "
+                                        "directly with no separate locate step.")
                     }
                 },
                 "required": ["region"]
@@ -2112,9 +2147,15 @@ def _execute_tool_impl(tool_name, arguments):
     elif tool_name == "boss_key":
         return boss_key()
     elif tool_name == "open_application":
-        return open_application(
+        _oa_result = open_application(
             arguments.get("app_name", ""), arguments.get("action", None)
         )
+        # Inline vision: attach the screen the app opened to, so the model's next
+        # click can use what it sees instead of a separate vision locate call.
+        if (getattr(config, "INLINE_VISION", True) and arguments.get("action") in (None, "", "open")
+                and isinstance(_oa_result, str) and not _tool_result_failed(_oa_result)):
+            return _attach_action_screenshot(_oa_result, action="open_application")
+        return _oa_result
     elif tool_name == "get_current_track":
         return get_current_track()
     elif tool_name == "pause_spotify":
@@ -2181,6 +2222,17 @@ def _execute_tool_impl(tool_name, arguments):
     elif tool_name == "look_at_screen":
         # Backward integration (Step 2): always capture actual screen pixels for
         # look_at_screen instead of returning a flat UIA control list via Laya ID 2.
+        if getattr(config, "INLINE_VISION", True):
+            # Attach the screenshot to the MAIN conversation and let the main
+            # model read it — no separate vision completion, so the conversation
+            # is not displaced and nothing is described twice.
+            _inline = _attach_action_screenshot(
+                "[Current screen attached — read it directly from the image. "
+                "Internal navigation data: answer what was asked, do not narrate the whole screen.]",
+                action="look_at_screen")
+            if isinstance(_inline, dict):
+                return _inline
+            return "Error: Could not capture screen."
         b64 = capture_screen_base64()
         if not b64:
             return "Error: Could not capture screen."
@@ -2409,7 +2461,7 @@ def _execute_tool_impl(tool_name, arguments):
                     return dom_result
             except Exception as e:
                 print(f"[DOM] web click path failed: {e}")
-        loc = locate_ui_element_ex(goal)
+        loc = _locate_for_action(goal, arguments)
         if not loc:
             return tool_fail(f'FAILED — could not locate "{goal}" on screen. Nothing was clicked. '
                              f'Try a more specific or differently-worded description, or use look_at_screen first.')
@@ -2526,7 +2578,7 @@ def _execute_tool_impl(tool_name, arguments):
             except Exception as e:
                 print(f"[DOM] web type path failed: {e}")
         if getattr(config, "ASSIST_MODE", False):
-            loc = locate_ui_element_ex(goal)
+            loc = _locate_for_action(goal, arguments)
             if not loc:
                 return tool_fail(f'FAILED — could not locate "{goal}" on screen. Nothing was typed. '
                                  f'Try a different description, or use look_at_screen first.')
@@ -2562,7 +2614,7 @@ def _execute_tool_impl(tool_name, arguments):
                 f"Because the user just switched windows to send you this command, you MUST call "
                 f"open_application('<app>') or smart_click the target input box in THIS turn before calling smart_type."
             )
-        loc = locate_ui_element_ex(goal)
+        loc = _locate_for_action(goal, arguments)
         if not loc:
             return tool_fail(f'FAILED — could not locate "{goal}" on screen. Nothing was typed. '
                              f'Try a different description, or use look_at_screen first.')
@@ -2891,6 +2943,26 @@ def _execute_tool_impl(tool_name, arguments):
         region = arguments.get("region", "")
         if not region:
             return "Error: region parameter is required."
+        _zbox = arguments.get("box")
+        if getattr(config, "INLINE_VISION", True) and _zbox is not None:
+            # The model read the region off the screenshot it already has: crop it
+            # at native resolution and attach the crop to the main conversation.
+            _crop = zoom_crop_b64(_zbox)
+            if _crop:
+                return {"text": (f"[Native-resolution zoom of '{region}' attached — read the fine "
+                                 f"detail directly from this image.]"),
+                        "ui_screenshot_b64": _crop}
+        if getattr(config, "INLINE_VISION", True):
+            # No usable box: hand the model the current screen and have it name
+            # the region itself. One extra short round, but no separate vision
+            # calls (the old path makes two) and no displaced conversation.
+            _zs = _attach_action_screenshot(
+                f"[zoom_and_read needs the region's position. This is the current screen: find "
+                f"'{region}' in it and call zoom_and_read again with the same region plus "
+                f"box=[x1, y1, x2, y2] on the 0-1000 grid.]",
+                action="zoom_and_read")
+            if isinstance(_zs, dict):
+                return _zs
         return zoom_and_read_region(region)
     elif tool_name == "save_note":
         return save_note(arguments.get("text", ""))
@@ -3468,8 +3540,116 @@ def _attach_action_screenshot(result_text: str, action: str):
         pass
     post_b64 = capture_screen_base64()
     if post_b64:
+        _note_screenshot_ref(fg_title if "fg_title" in locals() else "")
         return {"text": result_text, "ui_screenshot_b64": post_b64}
     return result_text
+
+
+# ── Inline vision: clicking from the screenshot the model already has ────────
+# A `point` the model reads off a screenshot is only as good as that screenshot
+# is current. Two references are kept: the newest capture, and the one the model
+# actually had in context when it produced its last tool call(s). A point is
+# honoured only against the second one, and only if the screen still matches it.
+_last_shot_ref = None     # {"gray": small grayscale frame, "title": foreground title}
+_model_view_ref = None    # promoted from _last_shot_ref when a main completion is sent
+
+
+def _note_screenshot_ref(title: str = "") -> None:
+    global _last_shot_ref
+    try:
+        _last_shot_ref = {"gray": capture_screen_small_gray(), "title": (title or "").strip()}
+    except Exception:
+        _last_shot_ref = None
+
+
+def _promote_model_view() -> None:
+    """The main loop is about to send a completion: whatever screenshot is the
+    newest now is what the model will be looking at when it answers."""
+    global _model_view_ref
+    _model_view_ref = _last_shot_ref
+
+
+def _reset_screenshot_refs() -> None:
+    """End of turn: the next turn starts with no usable screenshot."""
+    global _last_shot_ref, _model_view_ref
+    _last_shot_ref = None
+    _model_view_ref = None
+
+
+def _parse_norm_point(value):
+    """[x, y] on the 0-1000 grid -> (x, y) floats, or None when absent/invalid."""
+    try:
+        if isinstance(value, str):
+            value = json.loads(value)
+        if isinstance(value, dict):
+            value = [value.get("x"), value.get("y")]
+        x, y = float(value[0]), float(value[1])
+    except Exception:
+        return None
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        return None
+    return x, y
+
+
+def _point_is_current(px: int, py: int) -> tuple[bool, str]:
+    """Is a model-supplied point still valid for the live screen?
+
+    True only when (1) the model had a screenshot from THIS turn in view,
+    (2) the foreground window is the same as when it was captured, and (3) the
+    pixels around the point have not changed since. Anything else -> (False, why)
+    and the caller takes a fresh look instead of clicking from a stale image.
+    """
+    ref = _model_view_ref
+    if not ref or ref.get("gray") is None:
+        return False, "no screenshot from this turn was in view"
+    try:
+        now_title = (get_foreground_window_title() or "").strip()
+    except Exception:
+        now_title = ""
+    if ref.get("title") and now_title and ref["title"] != now_title:
+        return False, f"the foreground window changed ({ref['title']!r} -> {now_title!r})"
+    cur = capture_screen_small_gray()
+    if cur is None or cur.shape != ref["gray"].shape:
+        return False, "the screen could not be compared"
+    try:
+        lw, lh = pyautogui.size()
+        h, w = cur.shape
+        cx, cy = int(px / max(lw, 1) * w), int(py / max(lh, 1) * h)
+        rx, ry = max(16, w // 8), max(16, h // 8)
+        x1, x2 = max(0, cx - rx), min(w, cx + rx)
+        y1, y2 = max(0, cy - ry), min(h, cy + ry)
+        if screens_differ(ref["gray"][y1:y2, x1:x2], cur[y1:y2, x1:x2]):
+            return False, "the screen changed around that point since the screenshot"
+    except Exception as e:
+        return False, f"comparison failed ({e})"
+    return True, "ok"
+
+
+def _locate_for_action(goal: str, arguments: dict):
+    """Locate the target of a click/type.
+
+    With runtime.inline_vision and a usable `point` from the model: UIA first
+    (it reads the live screen and names the control), then the model's own
+    point — no separate vision call, so the main conversation is not displaced.
+    Without a point, or when the point fails the staleness guard, this is the
+    ordinary locate (UIA, then the vision call on a fresh screenshot).
+    """
+    pt = _parse_norm_point(arguments.get("point")) if getattr(config, "INLINE_VISION", True) else None
+    if pt is None:
+        return locate_ui_element_ex(goal)
+    lw, lh = pyautogui.size()
+    px, py = int(pt[0] / 1000.0 * lw), int(pt[1] / 1000.0 * lh)
+    ok, why = _point_is_current(px, py)
+    if not ok:
+        print(f"[Locator] model point ({px},{py}) not used: {why} — taking a fresh look")
+        instrumentation.record_event("model_point_rejected", reason=why)
+        return locate_ui_element_ex(goal)
+    loc = locate_ui_element_ex(goal, allow_vision=False, point=(px, py))
+    if loc:
+        return loc
+    print(f"[Locator] model point: {goal!r} -> ({px},{py})")
+    instrumentation.record_event("model_point_used")
+    return {"x": px, "y": py, "source": "model-point", "text": goal, "score": 0.8}
 
 
 def evaluate_and_memorize(reason, force: bool = False):
@@ -3581,13 +3761,16 @@ _IMAGE_TOMBSTONE = (
 )
 
 
-def _prune_in_turn_screenshots(msg_list: list[dict] | None = None) -> int:
+def _prune_in_turn_screenshots(msg_list: list[dict] | None = None, keep_last: int = 0) -> int:
     """Replaces older GUI action screenshots in `msg_list` with a compact text tombstone
     so only the single newest screenshot is sent to mmproj during a multi-round GUI turn.
     Also strips redundant `[UI Playbook: ...]` blocks from archived steps since the newest
-    screenshot carries the active playbook hint."""
+    screenshot carries the active playbook hint.
+
+    `keep_last` leaves that many of the NEWEST tool screenshots untouched (the
+    displacement prune keeps 1: the model must still see the current screen)."""
     target_list = msg_list if msg_list is not None else messages
-    pruned_count = 0
+    prunable = []
     for msg in target_list[1:]:
         content = msg.get("content")
         if not isinstance(content, list):
@@ -3599,10 +3782,13 @@ def _prune_in_turn_screenshots(msg_list: list[dict] | None = None) -> int:
         joined_text = " ".join(text_parts).strip()
         # Prune previous tool execution screenshots in the active loop
         if joined_text.startswith("Tool Execution Result:"):
-            compact_text = re.sub(r"\n\[UI Playbook:.*?(?=\n\[TASK REMINDER:|\Z)", "", joined_text, flags=re.DOTALL).strip()
-            msg["content"] = f"[Previous screen archived]\n{compact_text}"
-            pruned_count += 1
-    return pruned_count
+            prunable.append((msg, joined_text))
+    if keep_last > 0:
+        prunable = prunable[:-keep_last]
+    for msg, joined_text in prunable:
+        compact_text = re.sub(r"\n\[UI Playbook:.*?(?=\n\[TASK REMINDER:|\Z)", "", joined_text, flags=re.DOTALL).strip()
+        msg["content"] = f"[Previous screen archived]\n{compact_text}"
+    return len(prunable)
 
 
 def purge_media_cache():
@@ -3613,6 +3799,7 @@ def purge_media_cache():
     Scans OpenAI multipart content lists for image_url blocks.
     """
     global messages
+    _reset_screenshot_refs()
     purged = False
     for msg in messages:
         content = msg.get("content")
@@ -4454,6 +4641,17 @@ def process_user_input(user_text, status_callback=None):
                     _turn_outcome = "interrupted"
                     break
 
+                # A side call displaced the main conversation since the last round:
+                # this round re-reads from the shared prefix anyway, so dropping the
+                # turn's older screenshots now is free and shortens that re-read.
+                if _side_call_since_main and getattr(config, "PRUNE_ON_DISPLACEMENT", True):
+                    try:
+                        _n_pruned = _prune_in_turn_screenshots(messages, keep_last=1)
+                        if _n_pruned:
+                            print(f"[Aster Perf] conversation was displaced — archived {_n_pruned} older screenshot(s)")
+                    except Exception as _pe:
+                        print(f"[Aster Perf] displacement prune skipped: {_pe}")
+
                 eval_msgs = list(messages)
                 # Ambient + time-aware context is an ephemeral system message that is
                 # APPENDED at the tail (never inserted at index 1 — that broke the
@@ -4513,6 +4711,7 @@ def process_user_input(user_text, status_callback=None):
                             f'send_discord_message with target_name="{_relay_target}" and confirm=true.'
                         )})
                 _emit_overlay_state("thinking", "Thinking...")
+                _promote_model_view()
                 response_msg = _execute_llm_completion(
                     messages=eval_msgs,
                     temperature=config.LLM_TOOL_TEMPERATURE,
@@ -4520,6 +4719,7 @@ def process_user_input(user_text, status_callback=None):
                     top_k=config.LLM_TOOL_TOP_K,
                     n_predict=config.TOOL_MAX_TOKENS,
                     tools=None if _lg_block_count >= 2 else ADMIN_TOOLS,
+                    main_conversation=True,
                 )
                 response_text = (response_msg.get("content") or "").strip()
                 tool_payload, _cleaned_text = _extract_native_tool_call(response_msg)

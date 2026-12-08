@@ -909,7 +909,7 @@ def _is_acceptable_uia_result(result: dict | None, goal: str) -> bool:
     return True
 
 
-def locate_ui_element_ex(goal: str) -> dict | None:
+def locate_ui_element_ex(goal: str, allow_vision: bool = True, point: tuple | None = None) -> dict | None:
     """Locate a UI element by natural language description — DOM, UIA, or Qwen Vision Grounding.
 
     Track -1 — DOM motor (Stage 1): role-aware UIA shortlist.
@@ -952,7 +952,7 @@ def locate_ui_element_ex(goal: str) -> dict | None:
     if not uia_done:
         try:
             from tools.uia import uia_locate
-            result = uia_locate(goal)
+            result = uia_locate(goal, point=point) if point is not None else uia_locate(goal)
             if result:
                 if _is_acceptable_uia_result(result, goal):
                     return result
@@ -962,7 +962,11 @@ def locate_ui_element_ex(goal: str) -> dict | None:
         except Exception as e:
             print(f'[Locator] UIA track unavailable: {e}')
 
-    # Track 1: Direct Qwen 3.6 Vision Grounding
+    # Track 1: Direct Qwen 3.6 Vision Grounding. Skipped when the caller has the
+    # model's own point to fall back on (inline vision): this call is a separate
+    # completion and would displace the main conversation.
+    if not allow_vision:
+        return None
     return _qwen_vision_locate(goal)
 
 
@@ -1208,6 +1212,36 @@ def click_at_coordinates(x: int, y: int, clicks: int = 1, button: str = "left") 
         pyautogui.click(cx, cy, clicks=max(1, clicks), button=btn)
     invalidate_screen_cache()
     return True
+
+
+def zoom_crop_b64(box, padding: int = 40) -> str | None:
+    """Native-resolution JPEG crop (base64) of a region the model read off its
+    screenshot. `box` is [x1, y1, x2, y2] on the 0-1000 grid. None when the box
+    is unusable or the screen cannot be captured — the caller falls back to
+    zoom_and_read_region()."""
+    try:
+        if isinstance(box, str):
+            import json as _json
+            box = _json.loads(box)
+        x1, y1, x2, y2 = (float(v) for v in box[:4])
+    except Exception:
+        return None
+    if not all(0 <= v <= 1000 for v in (x1, y1, x2, y2)):
+        return None
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    raw = get_raw_screenshot_bgr()
+    if raw is None:
+        return None
+    phys_h, phys_w = raw.shape[:2]
+    px1 = max(0, int(x1 / 1000.0 * phys_w) - padding)
+    py1 = max(0, int(y1 / 1000.0 * phys_h) - padding)
+    px2 = min(phys_w, int(x2 / 1000.0 * phys_w) + padding)
+    py2 = min(phys_h, int(y2 / 1000.0 * phys_h) + padding)
+    if (px2 - px1) < 10 or (py2 - py1) < 10:
+        return None
+    ok, buf = cv2.imencode(".jpg", raw[py1:py2, px1:px2], [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    return base64.b64encode(buf).decode("utf-8") if ok else None
 
 
 def zoom_and_read_region(region_query: str, padding: int = 60) -> str:

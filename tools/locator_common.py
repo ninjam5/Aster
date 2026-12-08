@@ -215,6 +215,11 @@ _DESC_CONTEXT_CONTAINER_TYPES = {
     "ListControl", "GroupControl", "PaneControl", "ToolBarControl", "TabControl", "TreeControl",
     "MenuBarControl", "MenuControl", "TableControl", "DataGridControl",
 }
+_DESC_ACTIONABLE_TYPES = {
+    "ButtonControl", "SplitButtonControl", "HyperlinkControl", "MenuItemControl", "TabItemControl",
+    "ListItemControl", "TreeItemControl", "CheckBoxControl", "RadioButtonControl",
+    "EditControl", "ComboBoxControl",
+}
 _DESC_PASSIVE_TYPES = {"TextControl", "Text", "ImageControl", "GroupControl", "PaneControl", "WindowControl"}
 DESC_THRESHOLD = 0.75      # precision x recall the best element must reach
 DESC_RIVAL_MARGIN = 0.15   # another on-screen element this close => ambiguous
@@ -366,7 +371,7 @@ def descriptive_score(name: str, cand_type: str, dparsed: dict) -> float:
     return score
 
 
-def descriptive_match(goal: str, candidates: list, desktop_size, window_title: str = ""):
+def descriptive_match(goal: str, candidates: list, desktop_size, window_title: str = "", hint_point=None):
     """Pick the element a long descriptive goal names, or None.
 
     `candidates` are uia-style dicts {name, type, rect, source}. Returns
@@ -384,6 +389,10 @@ def descriptive_match(goal: str, candidates: list, desktop_size, window_title: s
             continue
         x1, y1, x2, y2 = c["rect"]
         s *= spatial_weight((x1 + x2) / 2, (y1 + y2) / 2, dw, dh, dp["spatial"])
+        # The goal names a kind ("... box", "... menu") and this element is a
+        # different actionable kind: a mild handicap, enough to lose a tie.
+        if dp["type_hints"] and c.get("type") not in dp["type_hints"] and c.get("type") in _DESC_ACTIONABLE_TYPES:
+            s *= 0.85
         scored.append((s, c))
     if not scored:
         return None, 0.0, "no candidate"
@@ -478,6 +487,16 @@ def descriptive_match(goal: str, candidates: list, desktop_size, window_title: s
                                                        min(c["rect"][0] for _, c in cl)))
             if -len(ordered) <= ordinal < len(ordered):
                 clusters = [ordered[ordinal]]
+    if len(clusters) > 1 and hint_point is not None:
+        # The caller knows roughly WHERE the target is (the model read a point off
+        # its screenshot): of several elements that all carry the right name, take
+        # the one that point is on. Two independent signals have to agree.
+        hx, hy = hint_point
+        on = [cl for cl in clusters
+              if any(c["rect"][0] - 12 <= hx <= c["rect"][2] + 12 and c["rect"][1] - 12 <= hy <= c["rect"][3] + 12
+                     for _, c in cl)]
+        if len(on) == 1:
+            clusters = on
     if len(clusters) > 1:
         return None, best, f"ambiguous ({len(clusters)} separate elements)"
 
@@ -487,8 +506,13 @@ def descriptive_match(goal: str, candidates: list, desktop_size, window_title: s
         active = c.get("type") not in _DESC_PASSIVE_TYPES
         return (hinted, active, s)
 
-    s, c = max(clusters[0], key=pick_key)
-    return c, min(1.0, max(s, best)), "ok"
+    # Rivals within the margin only decide whether the goal is ambiguous; the
+    # element actually returned must clear the threshold on its own score.
+    qualified = [(s, c) for s, c in clusters[0] if s >= DESC_THRESHOLD]
+    if not qualified:
+        return None, max(s for s, _ in clusters[0]), "below threshold"
+    s, c = max(qualified, key=pick_key)
+    return c, min(1.0, s), "ok"
 
 
 def spatial_weight(cx: float, cy: float, screen_w: int, screen_h: int, spatial: set) -> float:

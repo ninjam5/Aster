@@ -338,6 +338,27 @@ KV_PREFIX_SAFE_EFFORT = bool(_cfg("runtime", "kv_prefix_safe_effort", default=Tr
 # end-of-turn purge_media_cache(); True = the old tombstone-every-round path.
 PRUNE_IN_TURN_SCREENSHOTS = bool(_cfg("runtime", "prune_in_turn_screenshots", default=False))
 
+# Inline vision — keep desktop control inside the MAIN conversation instead of
+# separate vision completions. The engine holds one live conversation, so every
+# side call (vision locate, look_at_screen, zoom_and_read) displaced it and the
+# next main round re-read everything after the shared prefix (measured 12-38 s
+# per round in long sessions). With this on:
+#   - smart_click / smart_type accept `point` ([x, y] on a 0-1000 grid, read by
+#     the model from the screenshot already in context); UIA is still tried
+#     first, the vision locate call only when no point was given;
+#   - look_at_screen attaches the screenshot to the main conversation;
+#   - zoom_and_read with `box` attaches the native-resolution crop the same way;
+#   - open_application attaches a screenshot so the first click already has eyes.
+# False = every one of these goes back to its separate vision call.
+INLINE_VISION = bool(_cfg("runtime", "inline_vision", default=True))
+
+# When a side call HAS displaced the main conversation, the next main round is
+# going to re-read from the shared prefix anyway — so that is a free moment to
+# tombstone the turn's older screenshots (keeping the newest) and make that
+# re-read shorter. Unlike runtime.prune_in_turn_screenshots it never forks a
+# cache that was still valid.
+PRUNE_ON_DISPLACEMENT = bool(_cfg("runtime", "prune_on_displacement", default=True))
+
 # UIA descriptive-goal matcher (tools/locator_common.descriptive_match). After
 # the coverage scorer misses, accept a UIA element when the goal names it as one
 # phrase and it covers the goal's target words, and refuse when two separate

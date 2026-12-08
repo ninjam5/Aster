@@ -34,6 +34,13 @@ _TASKBAR_BUDGET_S = 2.0       # max time walking the desktop icons & taskbar tre
 _SPARSE_RETRY_THRESHOLD = 12  # fewer named controls than this → Chromium warm-up retry
 _SCORE_THRESHOLD = 0.70       # UIA names are exact strings; demand a strong match
 _MAX_DEPTH = 50
+# Control types that DO something when clicked; used to notice a match whose kind
+# contradicts the goal ("... box" matched to a button).
+_ACTIONABLE_TYPES = {
+    "ButtonControl", "SplitButtonControl", "HyperlinkControl", "MenuItemControl", "TabItemControl",
+    "ListItemControl", "TreeItemControl", "CheckBoxControl", "RadioButtonControl",
+    "EditControl", "ComboBoxControl",
+}
 
 
 def get_foreground_window_title() -> str:
@@ -388,7 +395,7 @@ def uia_nodes() -> tuple[list[dict], tuple[int, int]]:
         return [], (0, 0)
 
 
-def _descriptive_fallback(goal: str, candidates, desktop_size, is_desktop: bool):
+def _descriptive_fallback(goal: str, candidates, desktop_size, is_desktop: bool, hint_point=None):
     """(candidate, score) from locator_common.descriptive_match, or None.
 
     Runs only after the coverage scorer missed. Desktop-icon goals keep their
@@ -414,7 +421,7 @@ def _descriptive_fallback(goal: str, candidates, desktop_size, is_desktop: bool)
             title = get_foreground_window_title() or ""
         except Exception:
             title = ""
-        cand, score, reason = descriptive_match(goal, pool, desktop_size, title)
+        cand, score, reason = descriptive_match(goal, pool, desktop_size, title, hint_point=hint_point)
         if cand is None:
             if reason.startswith("ambiguous"):
                 print(f"[Locator] UIA descriptive: {reason} — deferring to vision")
@@ -425,7 +432,7 @@ def _descriptive_fallback(goal: str, candidates, desktop_size, is_desktop: bool)
         return None
 
 
-def uia_locate_candidates(goal: str, candidates, desktop_size) -> dict | None:
+def uia_locate_candidates(goal: str, candidates, desktop_size, point=None) -> dict | None:
     """Exact-score pre-collected candidates (same contract as uia_locate).
 
     Split out so the DOM motor can reuse ONE walk for both its shortlist and
@@ -473,11 +480,25 @@ def uia_locate_candidates(goal: str, candidates, desktop_size) -> dict | None:
                 best_score = score
                 best = cand
 
+        # A fuzzy name match must not contradict the KIND the goal asked for: "Google
+        # search box" is not the button 'Ask AI Mode in Google Search' (live wrong
+        # pick, 2026-12-08 — the goal text was merely contained in the button's
+        # longer name). An exact-name match is still trusted.
+        if (best is not None and best_score >= _SCORE_THRESHOLD and best_score < 0.999
+                and parsed["type_hints"] and best.get("type") not in parsed["type_hints"]
+                and best.get("type") in _ACTIONABLE_TYPES):
+            print(f"[Locator] UIA coverage match {best['name']!r} [{best['type']}] rejected: "
+                  f"the goal asks for a different kind of control")
+            best, best_score = None, 0.0
+
         if best is None or best_score < _SCORE_THRESHOLD:
             # Long descriptive goal ("the Message @X input box at the bottom of
             # the chat"): the coverage scorer above cannot reach threshold, so ask
             # the reverse question — does the goal NAME one on-screen element?
-            desc = _descriptive_fallback(goal, candidates, desktop_size, is_desktop)
+            # `point` (logical px, read by the model off its screenshot) can single
+            # out one of several same-named elements; UIA rects are desktop px.
+            hint = (point[0] / scale_x, point[1] / scale_y) if (point and scale_x and scale_y) else None
+            desc = _descriptive_fallback(goal, candidates, desktop_size, is_desktop, hint)
             if desc is None:
                 print(f"[Locator] UIA track: no match (best={best_score:.2f})")
                 return None
@@ -517,7 +538,7 @@ def uia_locate_candidates(goal: str, candidates, desktop_size) -> dict | None:
         return None
 
 
-def uia_locate(goal: str) -> dict | None:
+def uia_locate(goal: str, point=None) -> dict | None:
     """Find the on-screen element best matching `goal` via the UIA tree.
 
     Returns {"x", "y", "source": "uia", "text", "score", "type"} in LOGICAL
@@ -529,7 +550,7 @@ def uia_locate(goal: str) -> dict | None:
     try:
         with _com_scope():
             candidates, desktop_size = _collect_candidates()
-            return uia_locate_candidates(goal, candidates, desktop_size)
+            return uia_locate_candidates(goal, candidates, desktop_size, point=point)
     except Exception as e:
         print(f"[Locator] UIA track error: {e}")
         return None

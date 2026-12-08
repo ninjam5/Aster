@@ -88,9 +88,22 @@ class TestStep2RestoreVisualGroundTruth:
         monkeypatch.setattr(brain, "capture_screen_base64", lambda: "REAL_SCREEN_B64")
         monkeypatch.setattr(brain, "_execute_llm_completion",
                             lambda **k: {"role": "assistant", "content": "PowerShell window with traceback."})
+        # Legacy path (runtime.inline_vision off): a separate vision call describes the pixels.
+        monkeypatch.setattr(brain.config, "INLINE_VISION", False, raising=False)
         out = brain.execute_tool("look_at_screen", {})
         assert "no screenshot was taken" not in out
         assert "PowerShell window with traceback." in out
+
+    def test_look_at_screen_inline_attaches_real_pixels(self, monkeypatch):
+        """Inline vision (default): the real screenshot is attached to the main conversation
+        instead of being described by a side call — still pixels, never a text-only answer."""
+        monkeypatch.setattr(brain, "_screen_answerable_from_text", lambda req: True)
+        monkeypatch.setattr(brain, "capture_screen_base64", lambda: "REAL_SCREEN_B64")
+        monkeypatch.setattr(brain.config, "INLINE_VISION", True, raising=False)
+        out = brain.execute_tool("look_at_screen", {})
+        assert isinstance(out, dict)
+        assert out["ui_screenshot_b64"] == "REAL_SCREEN_B64"
+        assert "no screenshot was taken" not in out["text"]
 
 
 class TestStep3ContextualizeRetryGuards:
