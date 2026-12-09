@@ -134,6 +134,15 @@ discord_conversation:
   mute_minutes: 60               # auto-unmute delay (floored at 1)
   hostility_margin: 0.75         # Laya margin required to count a strike
 
+files:
+  # pi-backed file tools (tools/pi_tools.py): read / edit / write / grep / find / ls from the
+  # installed pi coding agent, run by a small Node sidecar (no pi agent, no second LLM).
+  # Needs Node + `npm i -g @earendil-works/pi-coding-agent`. Secrets files and .git are off-limits.
+  pi_tools: true                 # false = the old read_local_file / write_local_file / list_directory_tree
+  pi_package_dir: ""             # blank = %APPDATA%/npm/node_modules/@earendil-works/pi-coding-agent, then `npm root -g`
+  cwd: ""                        # folder relative paths resolve against; blank = the Aster folder
+  read_default_lines: 300        # lines returned by `read` when the model gives no limit
+
 vision:
   # Max width (px) for screenshots sent to the vision model; 0 = full resolution.
   screenshot_max_width: 1280

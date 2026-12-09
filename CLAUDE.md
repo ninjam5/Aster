@@ -655,6 +655,12 @@ Partial and Autonomous request identical Google OAuth scopes (`gmail.modify` +
 
 - **System** (`tools/system.py`) — Win32 control: `set_system_state` (rundll32 lock/sleep/restart), `set_volume` (pycaw), `open_application` (Start Menu fuzzy match), process list (psutil).
 
+- **File tools — pi-backed (`tools/pi_tools.py`, `tools/pi_bridge/pi_tools_server.mjs`, 2026-12-09, `files.pi_tools`, default on)** — the model gets **`read` / `edit` / `write` / `grep` / `find` / `ls`** in place of `read_local_file` / `write_local_file` / `list_directory_tree`. A long-lived Node sidecar loads **only the tool code** of the globally installed pi coding agent (`npm i -g @earendil-works/pi-coding-agent`; found via `files.pi_package_dir`, then `%APPDATA%
+pm
+ode_modules\…`, then `npm root -g`) — no pi agent loop, no second LLM. Protocol: JSON lines on stdin/stdout, started lazily on the first file call, restarted if it dies, killed at exit. What pi brings: exact-text `edit` (each `oldText` must be unique; a miss is an error, not a silent no-op), line-windowed `read` that ends with `Use offset=N to continue`, ripgrep `grep` and fd `find` that respect `.gitignore` (pi keeps `rg.exe`/`fd.exe` in `~/.pi/agent/bin`). Aster adds: default windows sized for its context (`read` 300 lines = `files.read_default_lines`, `grep` 50, `find`/`ls` 200); **never** reads or writes credential files (`secrets.yaml`, `*token.json`, `.env*`, `credentials.json`) or writes inside `.git`; an error reply becomes `FAILED — …`; a timed-out `write`/`edit` is never retried and tells the model to re-read. Relative paths resolve against `files.cwd` (default: the Aster folder). Without Node/pi, `read`/`write`/`ls` fall back to the old Python functions and `edit`/`grep`/`find` return `FAILED`. The old tool names still dispatch (routed to pi) for direct callers; `files.pi_tools: false` restores the old three. `write`/`edit` are not terminal tools — the loop continues so the model can re-read and confirm. Shell tools (pi's `bash`/`powershell`) are deliberately **not** bridged. Tests: `tests/test_pi_tools.py` (includes a live sidecar round trip, skipped when Node/pi is missing).
+
+- **Voice-note tag is only honoured from `generate_kokoro_voice` (`_AUDIO_PAYLOAD_TOOLS`, 2026-12-09).** The ReAct loop used to treat ANY tool result containing `[NATIVE_AUDIO_PAYLOAD:` as a voice note. Reading `main.py`/`core/brain.py` (whose regexes contain that text) ended a live Telegram turn as a "voice note" whose path was a regex fragment; `main.py` stripped it and the owner got no reply.
+
 - **Timers/Alarms** (`tools/media.py`) — daemon threads firing `winotify` toasts.
 
 - **RAG** (`tools/rag.py`) — single `research(topic)` tool. **Pass a URL and it reads that exact page** through the Firecrawl API (`scrape_url`, no browser, no RAM) with `browse_web` as the fallback — so "read this link" works even when the browser is RAM-blocked. Otherwise the pipeline is time-aware (changed 2026-09-28): a **current-events topic** (recency words, or any year >= the current year) goes **straight to live web** (Firecrawl → `browse_web` fallback) and never touches Wikipedia or the vault; anything else goes vault cache (90-day staleness) → Wikipedia API → live web. Wikipedia results are only accepted when the article **title** shares a distinctive token with the query (`_wiki_title_relevant`; fuzzy — prefix + typo tolerance). Without that gate the old 0.15-Jaccard matcher answered a Netanyahu/UNGA-2026 question with the article on **Matteo Renzi** and cached it under the question's filename for 90 days. Sources are labelled with the **real article title** (`[Source: Wikipedia | <title>]`, `[Source: Firecrawl | live web]`, `[Source: browse_web | live web]`); scraped pages have their nav/logo block trimmed and start at the article H1; current-events answers are never written to the vault; and when every path fails the model is told the lookup failed and must not guess. `browse_web` itself falls back to `scrape_url` when the browser cannot launch (e.g. the low-RAM guard).
@@ -695,11 +701,11 @@ Partial and Autonomous request identical Google OAuth scopes (`gmail.modify` +
 
 
 
-## Tool Registry (67 admin tools registered at boot)
+## Tool Registry (75 admin tools registered at boot, 2026-12-09)
 
 
 
-Categories: System (7), File I/O (3), Spotify (9), Timers (2), Memory (3), Vision (4), GUI Automation (7), RAG (1), Web (1), Audio (1), Notes (2), Awareness/Initiative (2), Intervention (3), Sentry/Gesture (2), Self-knowledge (6), Diagnostics (1), Discord (1), People (1), Gmail (7), Calendar (4) = 67 tools.
+Categories: System (7), File I/O (3), Spotify (9), Timers (2), Memory (3), Vision (4), GUI Automation (7), RAG (1), Web (1), Audio (1), Notes (2), Awareness/Initiative (2), Intervention (3), Sentry/Gesture (2), Self-knowledge (6), Diagnostics (1), Discord (1), People (1), Gmail (7), Calendar (4) = 67 tools as of 2026-09; since then GUI primitives were added and the three basic file tools were replaced by pi's six (`read`/`edit`/`write`/`grep`/`find`/`ls`) — 75 at boot. Use the command below for the exact list.
 
 
 
@@ -792,6 +798,7 @@ Main thread runs the CLI loop. Daemon threads: Telegram `infinity_polling`, Disc
 | `tools/voice_recognition.py` | SpeechBrain ECAPA speaker recognition (CUDA, eager-preloaded); per-speaker subfolders under `Voices/`; centroid-averaged embeddings; `load_known_voices()`, `identify_speaker()`, `identify_and_maybe_learn()`, `accumulate_sample()` — auto-accumulates high-confidence utterances (cap 15/speaker) |
 
 | `tools/system.py` `tools/media.py` | OS control / Spotify + timers |
+| `tools/pi_tools.py` `tools/pi_bridge/pi_tools_server.mjs` | pi-backed file tools (`read`/`edit`/`write`/`grep`/`find`/`ls`): Python bridge + guards, and the Node sidecar that loads pi's tool code |
 
 | `tools/sentry.py` | Webcam intruder daemon |
 

@@ -358,6 +358,15 @@ INLINE_VISION = bool(_cfg("runtime", "inline_vision", default=True))
 # re-read shorter. Unlike runtime.prune_in_turn_screenshots it never forks a
 # cache that was still valid.
 PRUNE_ON_DISPLACEMENT = bool(_cfg("runtime", "prune_on_displacement", default=True))
+# File tools backed by the pi coding agent (tools/pi_tools.py). On: the model gets
+# pi's read / edit / write / grep / find / ls (run by a Node sidecar that loads only
+# pi's tool code) instead of read_local_file / write_local_file / list_directory_tree.
+# Needs Node and `npm i -g @earendil-works/pi-coding-agent`; without them read/write/ls
+# fall back to the old Python versions. Off: the old three tools are offered again.
+PI_FILE_TOOLS = bool(_cfg("files", "pi_tools", default=True))
+PI_PACKAGE_DIR = str(_cfg("files", "pi_package_dir", default="") or "")
+PI_TOOLS_CWD = str(_cfg("files", "cwd", default="") or "")
+PI_READ_DEFAULT_LINES = int(_cfg("files", "read_default_lines", default=300) or 300)
 
 # UIA descriptive-goal matcher (tools/locator_common.descriptive_match). After
 # the coverage scorer misses, accept a UIA element when the goal names it as one

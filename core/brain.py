@@ -28,6 +28,7 @@ from tools.system import (
     set_volume, boss_key, open_application, aster_shutdown_protocol,
     list_directory_tree, list_running_processes,
 )
+from tools.pi_tools import PI_TOOL_NAMES, run_pi_tool, tool_schemas as _pi_tool_schemas
 from tools.vision import (
     capture_webcam_base64, capture_screen_base64, save_image_to_cold_storage,
     re_examine_image, locate_ui_element, locate_ui_element_ex, locate_ui_elements_boxed,
@@ -1763,6 +1764,18 @@ ADMIN_TOOLS = [
     },
 ]
 
+# pi-backed file tools (tools/pi_tools.py) replace the three basic file tools.
+# The old names still dispatch (routed to pi) for anything that calls them directly.
+_LEGACY_FILE_TOOLS = {"read_local_file", "write_local_file", "list_directory_tree"}
+if getattr(config, "PI_FILE_TOOLS", True):
+    ADMIN_TOOLS = [t for t in ADMIN_TOOLS if t["function"]["name"] not in _LEGACY_FILE_TOOLS]
+    ADMIN_TOOLS.extend(_pi_tool_schemas())
+
+# Only these tools can hand back a voice note. Any other result that merely CONTAINS
+# the tag text (e.g. reading brain.py, whose regexes mention it) is ordinary text —
+# treating it as audio ended a live turn with no reply (2026-12-09).
+_AUDIO_PAYLOAD_TOOLS = {"generate_kokoro_voice"}
+
 
 # ============================================================================
 # FUZZY DEDUPLICATION GATEKEEPER
@@ -2130,6 +2143,14 @@ def set_assist_mode(state: bool) -> str:
 # TOOL ROUTING MAP: Maps function names to actual Python callables
 # ============================================================================
 def _execute_tool_impl(tool_name, arguments):
+    if tool_name in PI_TOOL_NAMES:
+        return run_pi_tool(tool_name, arguments)
+    if getattr(config, "PI_FILE_TOOLS", True) and tool_name in _LEGACY_FILE_TOOLS:
+        if tool_name == "read_local_file":
+            return run_pi_tool("read", {"path": arguments.get("file_path", "")})
+        if tool_name == "write_local_file":
+            return run_pi_tool("write", {"path": arguments.get("file_path", ""), "content": arguments.get("content", "")})
+        return run_pi_tool("ls", {"path": arguments.get("root_path") or "."})
     if tool_name == "get_current_time":
         return get_current_time()
     elif tool_name == "read_local_file":
@@ -4948,7 +4969,7 @@ def process_user_input(user_text, status_callback=None):
                         else:
                             # Standard text tool result — KV cache protection for audio payloads
                             clean_memory_string = str(tool_result)
-                            if "[NATIVE_AUDIO_PAYLOAD:" in clean_memory_string:
+                            if tool_name in _AUDIO_PAYLOAD_TOOLS and "[NATIVE_AUDIO_PAYLOAD:" in clean_memory_string:
                                 audio_match = re.search(r'(\[NATIVE_AUDIO_PAYLOAD:.*?\])', clean_memory_string)
                                 if audio_match:
                                     audio_payload_tag = audio_match.group(1)
@@ -4978,7 +4999,7 @@ def process_user_input(user_text, status_callback=None):
                             }
                         else:
                             clean_memory_string = str(tool_result)
-                            if "[NATIVE_AUDIO_PAYLOAD:" in clean_memory_string:
+                            if tool_name in _AUDIO_PAYLOAD_TOOLS and "[NATIVE_AUDIO_PAYLOAD:" in clean_memory_string:
                                 audio_match = re.search(r'(\[NATIVE_AUDIO_PAYLOAD:.*?\])', clean_memory_string)
                                 if audio_match:
                                     audio_payload_tag = audio_match.group(1)
